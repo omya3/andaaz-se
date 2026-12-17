@@ -16,7 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import captions, config, media
+from . import captions, config, media, transcribe
 from . import timeline, validate, vision
 from .models import BranchStatus, Evidence, Run
 
@@ -193,10 +193,7 @@ def preview(video: Path, on_progress: Progress = _noop,
             "unavailable", caps["speech"].reason, retryable=True)
         run.presence["speech"] = "unknown"
     else:
-        run.branches["speech"] = BranchStatus(
-            "skipped", "the speech branch is wired up in milestone 3",
-            retryable=True)
-        run.presence["speech"] = "unknown"
+        _listen(run, video, workdir, evidence, on_progress)
 
     # --- D. looking at the food -------------------------------------------
     if not allow_cloud:
@@ -276,6 +273,82 @@ def preview(video: Path, on_progress: Progress = _noop,
     _save(run, workdir)
     on_progress(f"Done. Everything is in {workdir}")
     return run
+
+
+def _listen(run: Run, video: Path, workdir: Path,
+            evidence: list[Evidence], on_progress: Progress) -> None:
+    """The speech branch: extract, upload, transcribe, clean up.
+
+    Every failure mode here is reported as itself. A denied bucket, a job
+    that timed out and a recording with nothing but music are three
+    different answers, and only one of them means the cook said nothing.
+    """
+    key = f"uploads/{run.run_id}/audio.wav"
+    job = None
+    uploaded = False
+    try:
+        on_progress("Pulling the audio out")
+        audio = media.extract_audio(video, workdir / "audio.wav")
+
+        on_progress("Uploading the audio")
+        uri = transcribe.upload(audio, key)
+        uploaded = True
+
+        on_progress("Transcribing - usually the slowest part")
+        job = transcribe.start_job(uri)
+        info = transcribe.wait(job)
+        raw = transcribe.fetch_transcript(info)
+        (workdir / "transcript.json").write_text(
+            json.dumps(raw, indent=2, ensure_ascii=False))
+
+        segments = transcribe.to_segments(raw)
+        found = transcribe.to_evidence(segments)
+        evidence.extend(found)
+        run.usage["transcribe_jobs"] = 1
+        run.usage["audio_seconds"] = round((run.duration_ms or 0) / 1000, 1)
+        run.coverage["language_mix"] = transcribe.language_mix(raw, segments)
+
+        if found:
+            run.branches["speech"] = BranchStatus(
+                "ok", f"{len(found)} spoken lines")
+            run.presence["speech"] = "present"
+        else:
+            # Listened to, and there was nothing to hear. Not a failure.
+            run.branches["speech"] = BranchStatus(
+                "empty", "the audio was transcribed and carried no speech")
+            run.presence["speech"] = "absent"
+
+    except TimeoutError as waited:
+        run.branches["speech"] = BranchStatus(
+            "failed", f"{waited}", retryable=True)
+        run.presence["speech"] = "unknown"
+        run.warnings.append(
+            "A transcription job may still be running. It was left alone "
+            "rather than resubmitted, so it will not be billed twice."
+        )
+        return
+    except Exception as broke:
+        reason = f"{type(broke).__name__}: {str(broke)[:160]}"
+        run.branches["speech"] = BranchStatus("failed", reason, retryable=True)
+        run.presence["speech"] = "unknown"
+        run.warnings.append(
+            "Listening did not work, so nothing here reflects what was said. "
+            "That is not the same as the video having no narration."
+        )
+    finally:
+        # Clean up whatever got as far as existing. A job that never started
+        # still leaves the audio sitting in the bucket, and audio of someone
+        # cooking in their kitchen is not something to leave lying around
+        # because an unrelated call failed.
+        if uploaded or job:
+            removed = transcribe.cleanup(job or "", key if uploaded else None)
+            if removed:
+                run.coverage["cleaned_up"] = removed
+            elif uploaded:
+                run.warnings.append(
+                    "The audio was uploaded and could not be deleted again. "
+                    f"Remove s3://{config.BUCKET}/{key} yourself."
+                )
 
 
 def _collect_photos(run: Run, video: Path, workdir: Path,
