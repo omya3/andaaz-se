@@ -258,6 +258,9 @@ class Run:
     # frame id -> path on disk. Only frames that were written and reopened
     # successfully get in here, so photo_count never overstates.
     photos: dict[str, str] = field(default_factory=dict)
+    # evidence id -> a cropped picture of exactly what was read there, so a
+    # question can show its own source rather than a frame from nearby.
+    crops: dict[str, str] = field(default_factory=dict)
     source_video: str = ""
     workdir: str = ""
 

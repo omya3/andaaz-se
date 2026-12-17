@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -67,6 +68,11 @@ def preview(video: Path, on_progress: Progress = _noop,
     """
     video = Path(video)
     check_input(video)
+
+    started = time.monotonic()
+
+    def out_of_time() -> bool:
+        return time.monotonic() - started > config.RUN_DEADLINE
 
     run_id = uuid.uuid4().hex[:12]
     workdir = _workdir(run_id)
@@ -188,6 +194,11 @@ def preview(video: Path, on_progress: Progress = _noop,
         run.branches["speech"] = BranchStatus(
             "skipped", "local preview: nothing was uploaded", retryable=True)
         run.presence["speech"] = "unknown"
+    elif out_of_time():
+        run.branches["speech"] = BranchStatus(
+            "skipped", "this run ran out of time before listening",
+            retryable=True)
+        run.presence["speech"] = "unknown"
     elif not caps["speech"]:
         run.branches["speech"] = BranchStatus(
             "unavailable", caps["speech"].reason, retryable=True)
@@ -207,6 +218,11 @@ def preview(video: Path, on_progress: Progress = _noop,
     elif not frames:
         run.branches["vision"] = BranchStatus(
             "skipped", "no frames were decoded to look at", retryable=True)
+        run.presence["visual"] = "unknown"
+    elif out_of_time():
+        run.branches["vision"] = BranchStatus(
+            "skipped", "this run ran out of time before looking",
+            retryable=True)
         run.presence["visual"] = "unknown"
     else:
         # Look where the other readers struggled, as well as on the clock.
@@ -258,6 +274,7 @@ def preview(video: Path, on_progress: Progress = _noop,
         if problem.severity == "degrade":
             run.warnings.append(f"withdrawn - {problem.where}: {problem.what}")
     run.questions = timeline.questions_for(run.events, run.evidence)
+    _collect_crops(run, frames, workdir)
 
     run.result_kind, run.reason = timeline.classify_result(
         run.events, run.evidence, run.duration_ms)
@@ -296,7 +313,7 @@ def _listen(run: Run, video: Path, workdir: Path,
 
         on_progress("Transcribing - usually the slowest part")
         job = transcribe.start_job(uri)
-        info = transcribe.wait(job)
+        info = transcribe.wait(job, timeout=config.SPEECH_TIMEOUT)
         raw = transcribe.fetch_transcript(info)
         (workdir / "transcript.json").write_text(
             json.dumps(raw, indent=2, ensure_ascii=False))
@@ -351,6 +368,47 @@ def _listen(run: Run, video: Path, workdir: Path,
                 )
 
 
+def _collect_crops(run: Run, frames: list[media.Frame], workdir: Path) -> None:
+    """Save a picture of each thing we are about to ask about.
+
+    A question like "is that a quarter teaspoon?" is unanswerable without the
+    pixels it came from. Showing a frame from somewhere nearby is worse than
+    showing nothing: it looks like evidence and is not.
+    """
+    from PIL import Image
+
+    by_id = {frame.id: frame for frame in frames}
+    folder = workdir / "crops"
+    wanted = {source_id for question in run.questions
+              for source_id in question.source_ids}
+    for source_id in sorted(wanted):
+        record = run.by_id(source_id)
+        if record is None or not record.frame_ids:
+            continue
+        frame = next((by_id[i] for i in record.frame_ids if i in by_id), None)
+        if frame is None:
+            continue
+        try:
+            with Image.open(frame.path) as picture:
+                box = record.bbox
+                if box:
+                    pad = 14
+                    box = (max(0, box[0] - pad), max(0, box[1] - pad),
+                           min(picture.width, box[2] + pad),
+                           min(picture.height, box[3] + pad))
+                    picture = picture.crop(box)
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = folder / f"crop_{source_id}.jpg"
+                picture.convert("RGB").save(dest, quality=92)
+            with Image.open(dest) as check:
+                check.verify()
+            run.crops[source_id] = str(dest)
+        except Exception as exc:
+            run.warnings.append(
+                f"could not save the source picture for {source_id}: "
+                f"{str(exc)[:70]}")
+
+
 def _collect_photos(run: Run, video: Path, workdir: Path,
                     on_progress: Progress) -> None:
     """Pull a real frame for every moment that asked the cook to look.
@@ -398,6 +456,7 @@ def _save(run: Run, workdir: Path) -> None:
     payload["source_video"] = Path(run.source_video).name
     payload["workdir"] = ""
     payload["photos"] = {k: Path(v).name for k, v in run.photos.items()}
+    payload["crops"] = {k: Path(v).name for k, v in run.crops.items()}
     (workdir / "run.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False)
     )

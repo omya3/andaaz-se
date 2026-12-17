@@ -10,6 +10,7 @@ be worse. The rules below exist to refuse them.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from . import lexicon as L
@@ -268,7 +269,113 @@ def build_events(evidence: list[Evidence],
                 parameters=[claim] if claim else [],
                 order_flags=["needs_view"] if item.role in ("action", "state") else [],
             ))
-    return events
+
+    _add_visible_actions(events, ordered, stage_of)
+    return sorted(events, key=lambda e: (e.start_ms or 0, e.id))
+
+
+# Words that mean something went into the pan, as opposed to being done to it.
+ADDING = ["add", "adding", "pour", "pouring", "sprinkle", "sprinkling",
+          "drop", "dropping", "put", "putting", "tip", "tipping"]
+
+
+def _add_visible_actions(events: list[Event], ordered: list[Evidence],
+                         stage_of: dict[str, int]) -> None:
+    """Make steps out of what was only ever seen.
+
+    A silent video with no captions still has a recipe in it - someone is
+    doing things to food in a visible order. Refusing to report that because
+    nobody said anything is as wrong as inventing the words they did not say.
+
+    What these steps may not do is name things. A model watching a clear
+    liquid go into a pot of yellow grains will say "water", because that is
+    what it usually is. It is a reasonable guess and it is still a guess, so
+    it goes to the cook as a question and never into the step.
+    """
+    confirmed = _named_in_words(ordered)
+    seen: list[Evidence] = []
+    for item in ordered:
+        if item.source != "visual" or item.time_ms is None:
+            continue
+        if L.has_any_verb(item.raw, L.ACTION_WORDS) is None:
+            continue
+        if any(_covers(event, item.time_ms) for event in events):
+            continue
+        if any(_same_description(item.raw, earlier.raw)
+               and abs((item.time_ms or 0) - (earlier.time_ms or 0)) <= SAME_ADDITION_MS
+               for earlier in seen):
+            continue
+        # A shot of the finished dish over the opening titles is not a step,
+        # whoever noticed it. The preview rule applies to the camera exactly
+        # as it applies to the captions.
+        stage = stage_of.get(item.id, 1)
+        if stage == 0:
+            continue
+        seen.append(item)
+        unconfirmed = [name for name, _s, _e in L.find_ingredients(item.raw)
+                       if name not in confirmed]
+        event = Event(
+            id=f"v{len(events) + 1}",
+            action=_neutralise(item.raw, unconfirmed),
+            stage=f"stage {stage}",
+            start_ms=item.start_ms or item.time_ms,
+            end_ms=item.end_ms or item.time_ms,
+            evidence_ids=[item.id],
+            order_flags=["visual_only", "needs_view"],
+        )
+        if unconfirmed and L.has_any_verb(item.raw, ADDING):
+            # Something went in and we do not know what. That is a fact
+            # worth recording, and a question worth asking.
+            event.uses.append(IngredientUse(
+                name="not identified",
+                identity_status="unknown",
+                amount=Claim(status="unknown", role="ingredient_use",
+                             evidence_ids=[item.id],
+                             note="nothing stated what this was"),
+                name_evidence_ids=[item.id],
+                event_id=event.id,
+            ))
+        events.append(event)
+
+
+def _named_in_words(ordered: list[Evidence]) -> set[str]:
+    """Ingredients some source actually stated, rather than recognised by sight."""
+    named: set[str] = set()
+    for item in ordered:
+        if item.source == "visual":
+            continue
+        named.update(name for name, _s, _e in L.find_ingredients(item.raw))
+    return named
+
+
+def _covers(event: Event, when: int) -> bool:
+    start = (event.start_ms or 0) - VIEW_WINDOW_MS
+    end = (event.end_ms or event.start_ms or 0) + VIEW_WINDOW_MS
+    return start <= when <= end
+
+
+def _same_description(left: str, right: str) -> bool:
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, L.fold_punctuation(left).lower(),
+                           L.fold_punctuation(right).lower()).ratio() >= 0.8
+
+
+def _neutralise(text: str, unconfirmed: list[str]) -> str:
+    """Take the guessed names back out of the sentence.
+
+    The model's own words survive as evidence and are shown beside the step.
+    What must not survive is an unconfirmed identity written into the
+    instruction itself, where a reader has no way to tell it apart from
+    something the cook said.
+    """
+    if not unconfirmed:
+        return text.strip()
+    folded = text
+    for name in unconfirmed:
+        for alias in sorted(L.INGREDIENTS.get(name, [name]), key=len, reverse=True):
+            folded = re.sub(rf"(?<![\w]){re.escape(alias)}(?![\w])",
+                            "something", folded, flags=re.I)
+    return re.sub(r"\s+", " ", folded).strip()
 
 
 def _same_moment(events: list[Event], item: Evidence, stage: int) -> Event | None:
@@ -355,7 +462,7 @@ def best_view_time(event: Event, evidence: list[Evidence]) -> Optional[int]:
         e for e in evidence
         if e.source == "visual" and e.time_ms is not None
         and abs(e.time_ms - middle) <= CHECKPOINT_WINDOW_MS
-        and L.has_any_word(e.raw, L.ACTION_WORDS) is not None
+        and L.has_any_verb(e.raw, L.ACTION_WORDS) is not None
     ]
     if not nearby:
         return None
@@ -373,6 +480,9 @@ def questions_for(events: list[Event], evidence: list[Evidence],
     found: list[tuple[int, Question]] = []
     for event in events:
         for use in event.uses:
+            if use.identity_status == "unknown":
+                found.append(_what_went_in(event, use, by_id, len(found)))
+                continue
             if use.amount.status != "review":
                 continue
             sources = use.amount.evidence_ids
@@ -392,6 +502,39 @@ def questions_for(events: list[Event], evidence: list[Evidence],
     return [question for _weight, question in found[:limit]]
 
 
+def _what_went_in(event: Event, use: IngredientUse, by_id: dict,
+                  made: int) -> tuple[int, Question]:
+    """Ask what the camera saw going in, offering the guess as a guess.
+
+    The model's reading is worth putting in front of the cook - it is often
+    right, and they can settle it in a second. It is labelled as a guess and
+    it stays out of the recipe until they do.
+    """
+    sources = use.name_evidence_ids
+    record = by_id.get(sources[0]) if sources else None
+    when = record.time_ms if record else event.start_ms
+    stamp = f"{(when or 0) // 60000}:{((when or 0) // 1000) % 60:02d}"
+    guesses: list[Alternative] = []
+    if record is not None:
+        for name, _start, _end in L.find_ingredients(record.raw):
+            if any(option.value == name for option in guesses):
+                continue
+            guesses.append(Alternative(source_id=record.id, raw=name,
+                                       value=name))
+    return (
+        # Ranked above a disputed number: not knowing what went in matters
+        # more than not knowing how much of it.
+        99,
+        Question(
+            id=f"q{made + 1}",
+            field_path=f"{event.id}.uses.{use.name}.name",
+            prompt=f"At {stamp}, what went into the pan?",
+            options=guesses[:3],
+            source_ids=sources,
+        ),
+    )
+
+
 def classify_result(events: list[Event], evidence: list[Evidence],
                     duration_ms: int | None) -> tuple[str, str]:
     """How finished is this, honestly?"""
@@ -401,8 +544,16 @@ def classify_result(events: list[Event], evidence: list[Evidence],
         return "notes", "text was readable, but none of it described a step"
 
     additions = [e for e in events if e.uses]
+    visible_only = [e for e in events if "visual_only" in e.order_flags]
     if not additions:
+        if visible_only:
+            return "partial", ("we could see what was being done but nothing "
+                               "said what went in")
         return "notes", "actions were visible but nothing was identifiably added"
+    if additions and all(u.identity_status == "unknown"
+                         for e in additions for u in e.uses):
+        return "partial", ("we could see what was being done but nothing "
+                           "said what went in")
 
     unresolved = sum(1 for e in events for u in e.uses
                      if u.amount.status in ("review", "conflict"))
@@ -534,6 +685,14 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
 
     for event in run.events:
         for use in event.uses:
+            if question.field_path == f"{event.id}.uses.{use.name}.name":
+                if choice is not None:
+                    use.name = choice.value or choice.raw
+                    use.identity_status = "stated"
+                    use.name_evidence_ids = list(dict.fromkeys(
+                        use.name_evidence_ids + [user_id]))
+                    event.action = f"add {use.name}"
+                return True
             if f"{event.id}.uses.{use.name}.amount" != question.field_path:
                 continue
             claim = use.amount

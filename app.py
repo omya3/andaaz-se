@@ -109,41 +109,45 @@ def amount_text(claim) -> str:
 
 # --- questions -------------------------------------------------------------
 
-def ask(run: Run) -> None:
-    open_questions = [q for q in run.questions if q.response is None
-                      and q.id not in st.session_state.get("answered", set())]
-    if not open_questions:
-        return
-    st.subheader("Worth checking before you cook")
-    st.caption(
-        "These are the places the reading was not clear enough to publish. "
-        "The frame each one came from is there to look at."
-    )
-    for question in open_questions:
-        with st.container(border=True):
-            st.markdown(f"**{esc(question.prompt)}**", unsafe_allow_html=True)
-            labels = [
-                f"{option.value or option.raw} {option.unit or ''}".strip()
-                for option in question.options
-            ]
-            choice = st.radio(
-                "What it should say", labels + ["Leave it unknown"],
-                key=f"q_{question.id}", index=None, label_visibility="collapsed",
-            )
-            frame = _frame_for(run, question)
-            if frame:
-                st.image(frame, width=380,
-                         caption=f"what we were reading, at "
-                                 f"{clock(_time_for(run, question))}")
-            if st.button("Save that", key=f"b_{question.id}"):
-                picked = (None if choice in (None, "Leave it unknown")
-                          else question.options[labels.index(choice)])
-                timeline.answer(run, question.id, picked)
-                st.session_state.setdefault("answered", set()).add(question.id)
-                st.rerun()
+# Quality flags, said the way a person would say them. A flag the cook
+# cannot read is a flag that does not help them decide.
+WHY_UNSURE = {
+    "number_unconfirmed": "only one frame read the number this way",
+    "unstable_numbers": "frames of this caption disagreed about the digits",
+    "low_confidence": "the reader was unsure of the characters",
+    "single_frame": "it was on screen only briefly",
+    "model_unsure": "the model said it could not make this out",
+    "single_reader": "only one reader saw this",
+    "reported_paraphrase": "this was reported, not quoted",
+    "negated": "this says the ingredient was left out",
+    "untimed": "no time was measured for this",
+    "implausible_value": "the number came back as an amount nobody measures",
+}
 
 
-def _time_for(run: Run, question) -> int:
+def why_unsure(run: Run, question) -> list[str]:
+    reasons: list[str] = []
+    for source_id in question.source_ids:
+        record = run.by_id(source_id)
+        if record is None:
+            continue
+        for flag in record.quality_flags:
+            said = WHY_UNSURE.get(flag)
+            if said and said not in reasons:
+                reasons.append(said)
+    return reasons
+
+
+def source_picture(run: Run, question):
+    """The pixels this question is about, never a frame from nearby."""
+    for source_id in question.source_ids:
+        path = run.crops.get(source_id)
+        if path and Path(path).exists():
+            return path, source_id
+    return None, None
+
+
+def question_time(run: Run, question) -> int:
     for source_id in question.source_ids:
         record = run.by_id(source_id)
         if record and record.time_ms is not None:
@@ -151,13 +155,73 @@ def _time_for(run: Run, question) -> int:
     return 0
 
 
-def _frame_for(run: Run, question):
-    for event in run.events:
-        if question.field_path.startswith(event.id + "."):
-            path = run.photos.get(event.checkpoint_frame_id or "")
-            if path and Path(path).exists():
-                return path
-    return None
+def ask(run: Run) -> None:
+    unanswered = [q for q in run.questions if q.response is None]
+    answered = [q for q in run.questions if q.response is not None]
+
+    if unanswered:
+        st.subheader("Worth checking before you cook")
+        st.caption(
+            "These are the places a reading was not clear enough to publish. "
+            "Each one shows the picture it came from, so you can settle it "
+            "yourself rather than take our word for it."
+        )
+        for question in unanswered:
+            _one_question(run, question)
+
+    if answered:
+        with st.expander(f"{len(answered)} you have already answered"):
+            for question in answered:
+                st.markdown(f"**{esc(question.prompt)}** &nbsp;"
+                            f'<span class="pill yousaid">'
+                            f"{esc(question.response)}</span>",
+                            unsafe_allow_html=True)
+                if len(question.history) > 1:
+                    st.caption("changed from: "
+                               + esc(", ".join(question.history[:-1])))
+                if st.button("Change my answer", key=f"undo_{question.id}"):
+                    question.response = None
+                    st.rerun()
+
+
+def _one_question(run: Run, question) -> None:
+    with st.container(border=True):
+        when = question_time(run, question)
+        st.markdown(f"**{esc(question.prompt)}** "
+                    f'<span class="at">&nbsp;{clock(when)}</span>',
+                    unsafe_allow_html=True)
+
+        path, source_id = source_picture(run, question)
+        if path:
+            record = run.by_id(source_id)
+            read_as = f"read as \u201c{record.raw}\u201d" if record else ""
+            st.image(path, width=440,
+                     caption=f"what we were looking at, at {clock(when)}")
+            if read_as:
+                st.markdown(f'<span class="said">{esc(read_as)}</span>',
+                            unsafe_allow_html=True)
+        else:
+            st.caption("We could not save the picture this came from.")
+
+        for reason in why_unsure(run, question):
+            st.markdown(f'<span class="why">&#9888;&#65038; {esc(reason)}'
+                        f"</span>", unsafe_allow_html=True)
+
+        guessing = question.field_path.endswith(".name")
+        labels = []
+        for option in question.options:
+            text = f"{option.value or option.raw} {option.unit or ''}".strip()
+            labels.append(text + (" (a guess from the picture)" if guessing
+                                  else ""))
+        choice = st.radio(
+            "What it should say", labels + ["Leave it unknown"],
+            key=f"q_{question.id}", index=None, label_visibility="collapsed",
+        )
+        if st.button("Save that", key=f"b_{question.id}"):
+            picked = (None if choice in (None, "Leave it unknown")
+                      else question.options[labels.index(choice)])
+            timeline.answer(run, question.id, picked)
+            st.rerun()
 
 
 # --- the result ------------------------------------------------------------
@@ -222,11 +286,17 @@ def render(run: Run) -> None:
 
     st.subheader("Method")
     for number, event in enumerate(run.events, start=1):
+        seen_only = "visual_only" in event.order_flags
+        tag = ('<span class="pill seen">Seen only</span>' if seen_only else "")
         st.markdown(
-            f'<b>{number}.</b> {esc(_instruction(event))} '
-            f'<span class="at">{clock(event.start_ms)}</span>',
+            f'<b>{number}.</b> {esc(_instruction(event))} {tag}'
+            f'<span class="at"> &nbsp;{clock(event.start_ms)}</span>',
             unsafe_allow_html=True,
         )
+        if seen_only:
+            st.markdown('<span class="why">Nobody said what this was. '
+                        'It is here because the camera showed it.</span>',
+                        unsafe_allow_html=True)
         for parameter in event.parameters:
             st.markdown(
                 f'<div class="cue">The video says <b>{esc(parameter.value)} '

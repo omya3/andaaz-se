@@ -356,6 +356,24 @@ def has_any(text: str, markers: list[str]) -> str | None:
     return None
 
 
+def has_any_verb(text: str, verbs: list[str]) -> str | None:
+    """Whole-word match that tolerates how English conjugates.
+
+    A model describing a frame writes "Pouring water into a pot", not
+    "pour". Matching only the bare stem means a video of someone cooking
+    reads as a video of nobody doing anything.
+
+    The doubled consonant is deliberate: stir/stirring, chop/chopped.
+    """
+    low = normalise(text).lower()
+    for verb in verbs:
+        pattern = (rf"(?<![a-z0-9]){re.escape(verb)}"
+                   rf"(?:{re.escape(verb[-1])})?(?:e?s|ed|ing)?(?![a-z0-9])")
+        if re.search(pattern, low):
+            return verb
+    return None
+
+
 def has_any_word(text: str, markers: list[str]) -> str | None:
     """Whole-word match.
 

@@ -33,6 +33,14 @@ MAX_MINUTES = float(os.getenv("ANDAAZ_MAX_MINUTES", "15"))
 
 # Frame sampling. 2 fps over a two minute clip is 240 frames, which one
 # sequential decode produces in a couple of seconds.
+# How long a transcription job may take before we stop waiting on it. The
+# job is not cancelled - it is left alone and reported, because the one
+# thing worse than waiting is resubmitting and paying twice.
+SPEECH_TIMEOUT = float(os.getenv("ANDAAZ_SPEECH_TIMEOUT", "240"))
+# A whole run's budget. Past this, remaining branches are skipped and say
+# so. A demo that hangs is a demo that did not happen.
+RUN_DEADLINE = float(os.getenv("ANDAAZ_RUN_DEADLINE", "420"))
+
 SCAN_FPS = float(os.getenv("ANDAAZ_SCAN_FPS", "2"))
 SCAN_LONG_EDGE = int(os.getenv("ANDAAZ_SCAN_LONG_EDGE", "960"))
 

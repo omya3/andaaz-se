@@ -148,3 +148,28 @@ def test_an_oversized_file_is_refused_with_a_way_out(monkeypatch):
     with pytest.raises(pipeline.InputRejected) as caught:
         pipeline.preview(SAMBAR)
     assert "make_clip.py" in str(caught.value)
+
+
+@needs_sambar
+@needs_ocr
+def test_every_question_can_show_the_pixels_it_is_about(tmp_path):
+    """A question about a reading is unanswerable without its own crop."""
+    from PIL import Image
+    run = pipeline.preview(SAMBAR)
+    assert run.questions, "expected at least one open question"
+    for question in run.questions:
+        saved = [run.crops[i] for i in question.source_ids if i in run.crops]
+        assert saved, f"{question.id} has no picture of its source"
+        with Image.open(saved[0]) as crop:
+            crop.verify()
+
+
+@needs_pours
+@needs_ocr
+def test_the_blind_pour_reports_an_action_and_names_nothing():
+    run = pipeline.preview(POUR_B)
+    assert run.published_quantities == 0
+    named = [u.name for e in run.events for u in e.uses]
+    assert "water" not in named
+    assert all(u.identity_status == "unknown"
+               for e in run.events for u in e.uses)

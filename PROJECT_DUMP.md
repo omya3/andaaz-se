@@ -174,6 +174,14 @@ MAX_MINUTES = float(os.getenv("ANDAAZ_MAX_MINUTES", "15"))
 
 # Frame sampling. 2 fps over a two minute clip is 240 frames, which one
 # sequential decode produces in a couple of seconds.
+# How long a transcription job may take before we stop waiting on it. The
+# job is not cancelled - it is left alone and reported, because the one
+# thing worse than waiting is resubmitting and paying twice.
+SPEECH_TIMEOUT = float(os.getenv("ANDAAZ_SPEECH_TIMEOUT", "240"))
+# A whole run's budget. Past this, remaining branches are skipped and say
+# so. A demo that hangs is a demo that did not happen.
+RUN_DEADLINE = float(os.getenv("ANDAAZ_RUN_DEADLINE", "420"))
+
 SCAN_FPS = float(os.getenv("ANDAAZ_SCAN_FPS", "2"))
 SCAN_LONG_EDGE = int(os.getenv("ANDAAZ_SCAN_LONG_EDGE", "960"))
 
@@ -562,6 +570,9 @@ class Run:
     # frame id -> path on disk. Only frames that were written and reopened
     # successfully get in here, so photo_count never overstates.
     photos: dict[str, str] = field(default_factory=dict)
+    # evidence id -> a cropped picture of exactly what was read there, so a
+    # question can show its own source rather than a frame from nearby.
+    crops: dict[str, str] = field(default_factory=dict)
     source_video: str = ""
     workdir: str = ""
 
@@ -951,6 +962,24 @@ def has_any(text: str, markers: list[str]) -> str | None:
     for m in markers:
         if m in low:
             return m
+    return None
+
+
+def has_any_verb(text: str, verbs: list[str]) -> str | None:
+    """Whole-word match that tolerates how English conjugates.
+
+    A model describing a frame writes "Pouring water into a pot", not
+    "pour". Matching only the bare stem means a video of someone cooking
+    reads as a video of nobody doing anything.
+
+    The doubled consonant is deliberate: stir/stirring, chop/chopped.
+    """
+    low = normalise(text).lower()
+    for verb in verbs:
+        pattern = (rf"(?<![a-z0-9]){re.escape(verb)}"
+                   rf"(?:{re.escape(verb[-1])})?(?:e?s|ed|ing)?(?![a-z0-9])")
+        if re.search(pattern, low):
+            return verb
     return None
 
 
@@ -2455,6 +2484,7 @@ be worse. The rules below exist to refuse them.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from . import lexicon as L
@@ -2713,7 +2743,113 @@ def build_events(evidence: list[Evidence],
                 parameters=[claim] if claim else [],
                 order_flags=["needs_view"] if item.role in ("action", "state") else [],
             ))
-    return events
+
+    _add_visible_actions(events, ordered, stage_of)
+    return sorted(events, key=lambda e: (e.start_ms or 0, e.id))
+
+
+# Words that mean something went into the pan, as opposed to being done to it.
+ADDING = ["add", "adding", "pour", "pouring", "sprinkle", "sprinkling",
+          "drop", "dropping", "put", "putting", "tip", "tipping"]
+
+
+def _add_visible_actions(events: list[Event], ordered: list[Evidence],
+                         stage_of: dict[str, int]) -> None:
+    """Make steps out of what was only ever seen.
+
+    A silent video with no captions still has a recipe in it - someone is
+    doing things to food in a visible order. Refusing to report that because
+    nobody said anything is as wrong as inventing the words they did not say.
+
+    What these steps may not do is name things. A model watching a clear
+    liquid go into a pot of yellow grains will say "water", because that is
+    what it usually is. It is a reasonable guess and it is still a guess, so
+    it goes to the cook as a question and never into the step.
+    """
+    confirmed = _named_in_words(ordered)
+    seen: list[Evidence] = []
+    for item in ordered:
+        if item.source != "visual" or item.time_ms is None:
+            continue
+        if L.has_any_verb(item.raw, L.ACTION_WORDS) is None:
+            continue
+        if any(_covers(event, item.time_ms) for event in events):
+            continue
+        if any(_same_description(item.raw, earlier.raw)
+               and abs((item.time_ms or 0) - (earlier.time_ms or 0)) <= SAME_ADDITION_MS
+               for earlier in seen):
+            continue
+        # A shot of the finished dish over the opening titles is not a step,
+        # whoever noticed it. The preview rule applies to the camera exactly
+        # as it applies to the captions.
+        stage = stage_of.get(item.id, 1)
+        if stage == 0:
+            continue
+        seen.append(item)
+        unconfirmed = [name for name, _s, _e in L.find_ingredients(item.raw)
+                       if name not in confirmed]
+        event = Event(
+            id=f"v{len(events) + 1}",
+            action=_neutralise(item.raw, unconfirmed),
+            stage=f"stage {stage}",
+            start_ms=item.start_ms or item.time_ms,
+            end_ms=item.end_ms or item.time_ms,
+            evidence_ids=[item.id],
+            order_flags=["visual_only", "needs_view"],
+        )
+        if unconfirmed and L.has_any_verb(item.raw, ADDING):
+            # Something went in and we do not know what. That is a fact
+            # worth recording, and a question worth asking.
+            event.uses.append(IngredientUse(
+                name="not identified",
+                identity_status="unknown",
+                amount=Claim(status="unknown", role="ingredient_use",
+                             evidence_ids=[item.id],
+                             note="nothing stated what this was"),
+                name_evidence_ids=[item.id],
+                event_id=event.id,
+            ))
+        events.append(event)
+
+
+def _named_in_words(ordered: list[Evidence]) -> set[str]:
+    """Ingredients some source actually stated, rather than recognised by sight."""
+    named: set[str] = set()
+    for item in ordered:
+        if item.source == "visual":
+            continue
+        named.update(name for name, _s, _e in L.find_ingredients(item.raw))
+    return named
+
+
+def _covers(event: Event, when: int) -> bool:
+    start = (event.start_ms or 0) - VIEW_WINDOW_MS
+    end = (event.end_ms or event.start_ms or 0) + VIEW_WINDOW_MS
+    return start <= when <= end
+
+
+def _same_description(left: str, right: str) -> bool:
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, L.fold_punctuation(left).lower(),
+                           L.fold_punctuation(right).lower()).ratio() >= 0.8
+
+
+def _neutralise(text: str, unconfirmed: list[str]) -> str:
+    """Take the guessed names back out of the sentence.
+
+    The model's own words survive as evidence and are shown beside the step.
+    What must not survive is an unconfirmed identity written into the
+    instruction itself, where a reader has no way to tell it apart from
+    something the cook said.
+    """
+    if not unconfirmed:
+        return text.strip()
+    folded = text
+    for name in unconfirmed:
+        for alias in sorted(L.INGREDIENTS.get(name, [name]), key=len, reverse=True):
+            folded = re.sub(rf"(?<![\w]){re.escape(alias)}(?![\w])",
+                            "something", folded, flags=re.I)
+    return re.sub(r"\s+", " ", folded).strip()
 
 
 def _same_moment(events: list[Event], item: Evidence, stage: int) -> Event | None:
@@ -2800,7 +2936,7 @@ def best_view_time(event: Event, evidence: list[Evidence]) -> Optional[int]:
         e for e in evidence
         if e.source == "visual" and e.time_ms is not None
         and abs(e.time_ms - middle) <= CHECKPOINT_WINDOW_MS
-        and L.has_any_word(e.raw, L.ACTION_WORDS) is not None
+        and L.has_any_verb(e.raw, L.ACTION_WORDS) is not None
     ]
     if not nearby:
         return None
@@ -2818,6 +2954,9 @@ def questions_for(events: list[Event], evidence: list[Evidence],
     found: list[tuple[int, Question]] = []
     for event in events:
         for use in event.uses:
+            if use.identity_status == "unknown":
+                found.append(_what_went_in(event, use, by_id, len(found)))
+                continue
             if use.amount.status != "review":
                 continue
             sources = use.amount.evidence_ids
@@ -2837,6 +2976,39 @@ def questions_for(events: list[Event], evidence: list[Evidence],
     return [question for _weight, question in found[:limit]]
 
 
+def _what_went_in(event: Event, use: IngredientUse, by_id: dict,
+                  made: int) -> tuple[int, Question]:
+    """Ask what the camera saw going in, offering the guess as a guess.
+
+    The model's reading is worth putting in front of the cook - it is often
+    right, and they can settle it in a second. It is labelled as a guess and
+    it stays out of the recipe until they do.
+    """
+    sources = use.name_evidence_ids
+    record = by_id.get(sources[0]) if sources else None
+    when = record.time_ms if record else event.start_ms
+    stamp = f"{(when or 0) // 60000}:{((when or 0) // 1000) % 60:02d}"
+    guesses: list[Alternative] = []
+    if record is not None:
+        for name, _start, _end in L.find_ingredients(record.raw):
+            if any(option.value == name for option in guesses):
+                continue
+            guesses.append(Alternative(source_id=record.id, raw=name,
+                                       value=name))
+    return (
+        # Ranked above a disputed number: not knowing what went in matters
+        # more than not knowing how much of it.
+        99,
+        Question(
+            id=f"q{made + 1}",
+            field_path=f"{event.id}.uses.{use.name}.name",
+            prompt=f"At {stamp}, what went into the pan?",
+            options=guesses[:3],
+            source_ids=sources,
+        ),
+    )
+
+
 def classify_result(events: list[Event], evidence: list[Evidence],
                     duration_ms: int | None) -> tuple[str, str]:
     """How finished is this, honestly?"""
@@ -2846,8 +3018,16 @@ def classify_result(events: list[Event], evidence: list[Evidence],
         return "notes", "text was readable, but none of it described a step"
 
     additions = [e for e in events if e.uses]
+    visible_only = [e for e in events if "visual_only" in e.order_flags]
     if not additions:
+        if visible_only:
+            return "partial", ("we could see what was being done but nothing "
+                               "said what went in")
         return "notes", "actions were visible but nothing was identifiably added"
+    if additions and all(u.identity_status == "unknown"
+                         for e in additions for u in e.uses):
+        return "partial", ("we could see what was being done but nothing "
+                           "said what went in")
 
     unresolved = sum(1 for e in events for u in e.uses
                      if u.amount.status in ("review", "conflict"))
@@ -2979,6 +3159,14 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
 
     for event in run.events:
         for use in event.uses:
+            if question.field_path == f"{event.id}.uses.{use.name}.name":
+                if choice is not None:
+                    use.name = choice.value or choice.raw
+                    use.identity_status = "stated"
+                    use.name_evidence_ids = list(dict.fromkeys(
+                        use.name_evidence_ids + [user_id]))
+                    event.action = f"add {use.name}"
+                return True
             if f"{event.id}.uses.{use.name}.amount" != question.field_path:
                 continue
             claim = use.amount
@@ -4329,7 +4517,7 @@ def status(job_name: str) -> dict:
     return job["TranscriptionJob"]
 
 
-def wait(job_name: str, timeout: int = 900, poll: int = 5) -> dict:
+def wait(job_name: str, timeout: float = 240, poll: float = 5) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         info = status(job_name)
@@ -4764,6 +4952,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -4820,6 +5009,11 @@ def preview(video: Path, on_progress: Progress = _noop,
     """
     video = Path(video)
     check_input(video)
+
+    started = time.monotonic()
+
+    def out_of_time() -> bool:
+        return time.monotonic() - started > config.RUN_DEADLINE
 
     run_id = uuid.uuid4().hex[:12]
     workdir = _workdir(run_id)
@@ -4941,6 +5135,11 @@ def preview(video: Path, on_progress: Progress = _noop,
         run.branches["speech"] = BranchStatus(
             "skipped", "local preview: nothing was uploaded", retryable=True)
         run.presence["speech"] = "unknown"
+    elif out_of_time():
+        run.branches["speech"] = BranchStatus(
+            "skipped", "this run ran out of time before listening",
+            retryable=True)
+        run.presence["speech"] = "unknown"
     elif not caps["speech"]:
         run.branches["speech"] = BranchStatus(
             "unavailable", caps["speech"].reason, retryable=True)
@@ -4960,6 +5159,11 @@ def preview(video: Path, on_progress: Progress = _noop,
     elif not frames:
         run.branches["vision"] = BranchStatus(
             "skipped", "no frames were decoded to look at", retryable=True)
+        run.presence["visual"] = "unknown"
+    elif out_of_time():
+        run.branches["vision"] = BranchStatus(
+            "skipped", "this run ran out of time before looking",
+            retryable=True)
         run.presence["visual"] = "unknown"
     else:
         # Look where the other readers struggled, as well as on the clock.
@@ -5011,6 +5215,7 @@ def preview(video: Path, on_progress: Progress = _noop,
         if problem.severity == "degrade":
             run.warnings.append(f"withdrawn - {problem.where}: {problem.what}")
     run.questions = timeline.questions_for(run.events, run.evidence)
+    _collect_crops(run, frames, workdir)
 
     run.result_kind, run.reason = timeline.classify_result(
         run.events, run.evidence, run.duration_ms)
@@ -5049,7 +5254,7 @@ def _listen(run: Run, video: Path, workdir: Path,
 
         on_progress("Transcribing - usually the slowest part")
         job = transcribe.start_job(uri)
-        info = transcribe.wait(job)
+        info = transcribe.wait(job, timeout=config.SPEECH_TIMEOUT)
         raw = transcribe.fetch_transcript(info)
         (workdir / "transcript.json").write_text(
             json.dumps(raw, indent=2, ensure_ascii=False))
@@ -5104,6 +5309,47 @@ def _listen(run: Run, video: Path, workdir: Path,
                 )
 
 
+def _collect_crops(run: Run, frames: list[media.Frame], workdir: Path) -> None:
+    """Save a picture of each thing we are about to ask about.
+
+    A question like "is that a quarter teaspoon?" is unanswerable without the
+    pixels it came from. Showing a frame from somewhere nearby is worse than
+    showing nothing: it looks like evidence and is not.
+    """
+    from PIL import Image
+
+    by_id = {frame.id: frame for frame in frames}
+    folder = workdir / "crops"
+    wanted = {source_id for question in run.questions
+              for source_id in question.source_ids}
+    for source_id in sorted(wanted):
+        record = run.by_id(source_id)
+        if record is None or not record.frame_ids:
+            continue
+        frame = next((by_id[i] for i in record.frame_ids if i in by_id), None)
+        if frame is None:
+            continue
+        try:
+            with Image.open(frame.path) as picture:
+                box = record.bbox
+                if box:
+                    pad = 14
+                    box = (max(0, box[0] - pad), max(0, box[1] - pad),
+                           min(picture.width, box[2] + pad),
+                           min(picture.height, box[3] + pad))
+                    picture = picture.crop(box)
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = folder / f"crop_{source_id}.jpg"
+                picture.convert("RGB").save(dest, quality=92)
+            with Image.open(dest) as check:
+                check.verify()
+            run.crops[source_id] = str(dest)
+        except Exception as exc:
+            run.warnings.append(
+                f"could not save the source picture for {source_id}: "
+                f"{str(exc)[:70]}")
+
+
 def _collect_photos(run: Run, video: Path, workdir: Path,
                     on_progress: Progress) -> None:
     """Pull a real frame for every moment that asked the cook to look.
@@ -5151,6 +5397,7 @@ def _save(run: Run, workdir: Path) -> None:
     payload["source_video"] = Path(run.source_video).name
     payload["workdir"] = ""
     payload["photos"] = {k: Path(v).name for k, v in run.photos.items()}
+    payload["crops"] = {k: Path(v).name for k, v in run.crops.items()}
     (workdir / "run.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False)
     )
@@ -5413,41 +5660,45 @@ def amount_text(claim) -> str:
 
 # --- questions -------------------------------------------------------------
 
-def ask(run: Run) -> None:
-    open_questions = [q for q in run.questions if q.response is None
-                      and q.id not in st.session_state.get("answered", set())]
-    if not open_questions:
-        return
-    st.subheader("Worth checking before you cook")
-    st.caption(
-        "These are the places the reading was not clear enough to publish. "
-        "The frame each one came from is there to look at."
-    )
-    for question in open_questions:
-        with st.container(border=True):
-            st.markdown(f"**{esc(question.prompt)}**", unsafe_allow_html=True)
-            labels = [
-                f"{option.value or option.raw} {option.unit or ''}".strip()
-                for option in question.options
-            ]
-            choice = st.radio(
-                "What it should say", labels + ["Leave it unknown"],
-                key=f"q_{question.id}", index=None, label_visibility="collapsed",
-            )
-            frame = _frame_for(run, question)
-            if frame:
-                st.image(frame, width=380,
-                         caption=f"what we were reading, at "
-                                 f"{clock(_time_for(run, question))}")
-            if st.button("Save that", key=f"b_{question.id}"):
-                picked = (None if choice in (None, "Leave it unknown")
-                          else question.options[labels.index(choice)])
-                timeline.answer(run, question.id, picked)
-                st.session_state.setdefault("answered", set()).add(question.id)
-                st.rerun()
+# Quality flags, said the way a person would say them. A flag the cook
+# cannot read is a flag that does not help them decide.
+WHY_UNSURE = {
+    "number_unconfirmed": "only one frame read the number this way",
+    "unstable_numbers": "frames of this caption disagreed about the digits",
+    "low_confidence": "the reader was unsure of the characters",
+    "single_frame": "it was on screen only briefly",
+    "model_unsure": "the model said it could not make this out",
+    "single_reader": "only one reader saw this",
+    "reported_paraphrase": "this was reported, not quoted",
+    "negated": "this says the ingredient was left out",
+    "untimed": "no time was measured for this",
+    "implausible_value": "the number came back as an amount nobody measures",
+}
 
 
-def _time_for(run: Run, question) -> int:
+def why_unsure(run: Run, question) -> list[str]:
+    reasons: list[str] = []
+    for source_id in question.source_ids:
+        record = run.by_id(source_id)
+        if record is None:
+            continue
+        for flag in record.quality_flags:
+            said = WHY_UNSURE.get(flag)
+            if said and said not in reasons:
+                reasons.append(said)
+    return reasons
+
+
+def source_picture(run: Run, question):
+    """The pixels this question is about, never a frame from nearby."""
+    for source_id in question.source_ids:
+        path = run.crops.get(source_id)
+        if path and Path(path).exists():
+            return path, source_id
+    return None, None
+
+
+def question_time(run: Run, question) -> int:
     for source_id in question.source_ids:
         record = run.by_id(source_id)
         if record and record.time_ms is not None:
@@ -5455,13 +5706,73 @@ def _time_for(run: Run, question) -> int:
     return 0
 
 
-def _frame_for(run: Run, question):
-    for event in run.events:
-        if question.field_path.startswith(event.id + "."):
-            path = run.photos.get(event.checkpoint_frame_id or "")
-            if path and Path(path).exists():
-                return path
-    return None
+def ask(run: Run) -> None:
+    unanswered = [q for q in run.questions if q.response is None]
+    answered = [q for q in run.questions if q.response is not None]
+
+    if unanswered:
+        st.subheader("Worth checking before you cook")
+        st.caption(
+            "These are the places a reading was not clear enough to publish. "
+            "Each one shows the picture it came from, so you can settle it "
+            "yourself rather than take our word for it."
+        )
+        for question in unanswered:
+            _one_question(run, question)
+
+    if answered:
+        with st.expander(f"{len(answered)} you have already answered"):
+            for question in answered:
+                st.markdown(f"**{esc(question.prompt)}** &nbsp;"
+                            f'<span class="pill yousaid">'
+                            f"{esc(question.response)}</span>",
+                            unsafe_allow_html=True)
+                if len(question.history) > 1:
+                    st.caption("changed from: "
+                               + esc(", ".join(question.history[:-1])))
+                if st.button("Change my answer", key=f"undo_{question.id}"):
+                    question.response = None
+                    st.rerun()
+
+
+def _one_question(run: Run, question) -> None:
+    with st.container(border=True):
+        when = question_time(run, question)
+        st.markdown(f"**{esc(question.prompt)}** "
+                    f'<span class="at">&nbsp;{clock(when)}</span>',
+                    unsafe_allow_html=True)
+
+        path, source_id = source_picture(run, question)
+        if path:
+            record = run.by_id(source_id)
+            read_as = f"read as \u201c{record.raw}\u201d" if record else ""
+            st.image(path, width=440,
+                     caption=f"what we were looking at, at {clock(when)}")
+            if read_as:
+                st.markdown(f'<span class="said">{esc(read_as)}</span>',
+                            unsafe_allow_html=True)
+        else:
+            st.caption("We could not save the picture this came from.")
+
+        for reason in why_unsure(run, question):
+            st.markdown(f'<span class="why">&#9888;&#65038; {esc(reason)}'
+                        f"</span>", unsafe_allow_html=True)
+
+        guessing = question.field_path.endswith(".name")
+        labels = []
+        for option in question.options:
+            text = f"{option.value or option.raw} {option.unit or ''}".strip()
+            labels.append(text + (" (a guess from the picture)" if guessing
+                                  else ""))
+        choice = st.radio(
+            "What it should say", labels + ["Leave it unknown"],
+            key=f"q_{question.id}", index=None, label_visibility="collapsed",
+        )
+        if st.button("Save that", key=f"b_{question.id}"):
+            picked = (None if choice in (None, "Leave it unknown")
+                      else question.options[labels.index(choice)])
+            timeline.answer(run, question.id, picked)
+            st.rerun()
 
 
 # --- the result ------------------------------------------------------------
@@ -5526,11 +5837,17 @@ def render(run: Run) -> None:
 
     st.subheader("Method")
     for number, event in enumerate(run.events, start=1):
+        seen_only = "visual_only" in event.order_flags
+        tag = ('<span class="pill seen">Seen only</span>' if seen_only else "")
         st.markdown(
-            f'<b>{number}.</b> {esc(_instruction(event))} '
-            f'<span class="at">{clock(event.start_ms)}</span>',
+            f'<b>{number}.</b> {esc(_instruction(event))} {tag}'
+            f'<span class="at"> &nbsp;{clock(event.start_ms)}</span>',
             unsafe_allow_html=True,
         )
+        if seen_only:
+            st.markdown('<span class="why">Nobody said what this was. '
+                        'It is here because the camera showed it.</span>',
+                        unsafe_allow_html=True)
         for parameter in event.parameters:
             st.markdown(
                 f'<div class="cue">The video says <b>{esc(parameter.value)} '
@@ -6892,6 +7209,105 @@ def test_a_view_is_hung_on_the_step_it_describes_not_made_into_one():
     # The view supports the action; it supplies no number.
     assert events[0].uses[0].amount.value == "1.5"
     assert events[0].uses[0].amount.evidence_ids == ["o1"]
+
+
+# --- what was only ever seen ----------------------------------------------
+
+def view(id_, ms, text):
+    from andaaz.models import Evidence
+    return Evidence(id=id_, source="visual", raw=text, role="visual",
+                    start_ms=ms, end_ms=ms + 500, anchor_ms=ms,
+                    lineage_id=f"model-view:{ms}", reader="bedrock:test")
+
+
+def test_a_silent_clip_still_produces_a_step():
+    """Refusing to report a visible action is as wrong as inventing words."""
+    records = [view("v1", 1000, "Pouring a liquid into a pot.")]
+    events = timeline.build_events(records)
+    assert len(events) == 1
+    assert "visual_only" in events[0].order_flags
+    assert "needs_view" in events[0].order_flags
+    assert events[0].evidence_ids == ["v1"]
+
+
+def test_a_name_only_a_model_guessed_never_reaches_the_step():
+    """pour_b: the caption is blacked out, so the liquid is not water."""
+    records = [view("v1", 1000,
+                    "Pouring water into a pot. A pot with yellow grains.")]
+    events = timeline.build_events(records)
+    assert "water" not in events[0].action.lower()
+    assert "something" in events[0].action.lower()
+    use = events[0].uses[0]
+    assert use.identity_status == "unknown"
+    assert use.amount.value is None
+    # The model's own words survive as evidence, where they are attributable.
+    assert "water" in records[0].raw
+
+
+def test_a_name_a_caption_confirms_is_left_alone():
+    """pour_a: the same pour, with the label visible."""
+    records = [
+        overlay("o1", 1000, "WATER - 1.5 cup", "ingredient"),
+        view("v1", 1200, "Pouring water into a pot."),
+    ]
+    events = timeline.build_events(records)
+    water = [u for e in events for u in e.uses if u.name == "water"]
+    assert water and water[0].amount.value == "1.5"
+    assert all(u.identity_status != "unknown" for u in water)
+
+
+def test_an_unidentified_addition_becomes_a_question_with_a_labelled_guess():
+    records = [view("v1", 1000, "Pouring water into a pot.")]
+    events = timeline.build_events(records)
+    questions = timeline.questions_for(events, records)
+    assert len(questions) == 1
+    assert "what went into the pan" in questions[0].prompt.lower()
+    assert [o.value for o in questions[0].options] == ["water"]
+    assert questions[0].field_path.endswith(".name")
+
+
+def test_answering_the_identity_question_names_the_ingredient():
+    from andaaz.models import Run
+    run = Run(run_id="t", duration_ms=2500)
+    run.evidence = [view("v1", 1000, "Pouring water into a pot.")]
+    run.events = timeline.build_events(run.evidence)
+    run.questions = timeline.questions_for(run.events, run.evidence)
+
+    assert timeline.answer(run, run.questions[0].id,
+                           run.questions[0].options[0]) is True
+    use = run.events[0].uses[0]
+    assert use.name == "water"
+    assert use.identity_status == "stated"
+    # ...and it is recorded as the cook's word, not the model's.
+    assert any(run.by_id(i).source == "user" for i in use.name_evidence_ids)
+    # The amount is still unknown. Naming a thing says nothing about how much.
+    assert use.amount.value is None
+
+
+def test_a_shot_of_the_finished_dish_over_the_titles_is_not_a_step():
+    records = [
+        view("v1", 1000, "A pot of finished soup being stirred."),
+        overlay("o1", 16000, "TOOR DAL - half cup", "ingredient"),
+    ]
+    events = timeline.build_events(records)
+    assert all("visual_only" not in e.order_flags for e in events)
+
+
+def test_a_view_of_a_moment_a_caption_already_covers_adds_no_second_step():
+    records = [
+        overlay("o1", 26000, "WATER - 1.5 cup", "ingredient"),
+        view("v1", 26500, "A person is pouring water into a pot."),
+    ]
+    events = timeline.build_events(records)
+    assert len(events) == 1
+
+
+def test_the_model_repeating_itself_does_not_repeat_the_step():
+    records = [view("v1", 1000, "A person is stirring a pot."),
+               view("v2", 2000, "A person is stirring a pot."),
+               view("v3", 3000, "A person is stirring a pot.")]
+    events = timeline.build_events(records)
+    assert len(events) == 1
 ```
 
 ---
@@ -7307,6 +7723,31 @@ def test_an_oversized_file_is_refused_with_a_way_out(monkeypatch):
     with pytest.raises(pipeline.InputRejected) as caught:
         pipeline.preview(SAMBAR)
     assert "make_clip.py" in str(caught.value)
+
+
+@needs_sambar
+@needs_ocr
+def test_every_question_can_show_the_pixels_it_is_about(tmp_path):
+    """A question about a reading is unanswerable without its own crop."""
+    from PIL import Image
+    run = pipeline.preview(SAMBAR)
+    assert run.questions, "expected at least one open question"
+    for question in run.questions:
+        saved = [run.crops[i] for i in question.source_ids if i in run.crops]
+        assert saved, f"{question.id} has no picture of its source"
+        with Image.open(saved[0]) as crop:
+            crop.verify()
+
+
+@needs_pours
+@needs_ocr
+def test_the_blind_pour_reports_an_action_and_names_nothing():
+    run = pipeline.preview(POUR_B)
+    assert run.published_quantities == 0
+    named = [u.name for e in run.events for u in e.uses]
+    assert "water" not in named
+    assert all(u.identity_status == "unknown"
+               for e in run.events for u in e.uses)
 ```
 
 ---

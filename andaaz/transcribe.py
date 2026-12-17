@@ -99,7 +99,7 @@ def status(job_name: str) -> dict:
     return job["TranscriptionJob"]
 
 
-def wait(job_name: str, timeout: int = 900, poll: int = 5) -> dict:
+def wait(job_name: str, timeout: float = 240, poll: float = 5) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         info = status(job_name)

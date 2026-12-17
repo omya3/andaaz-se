@@ -244,3 +244,102 @@ def test_a_view_is_hung_on_the_step_it_describes_not_made_into_one():
     # The view supports the action; it supplies no number.
     assert events[0].uses[0].amount.value == "1.5"
     assert events[0].uses[0].amount.evidence_ids == ["o1"]
+
+
+# --- what was only ever seen ----------------------------------------------
+
+def view(id_, ms, text):
+    from andaaz.models import Evidence
+    return Evidence(id=id_, source="visual", raw=text, role="visual",
+                    start_ms=ms, end_ms=ms + 500, anchor_ms=ms,
+                    lineage_id=f"model-view:{ms}", reader="bedrock:test")
+
+
+def test_a_silent_clip_still_produces_a_step():
+    """Refusing to report a visible action is as wrong as inventing words."""
+    records = [view("v1", 1000, "Pouring a liquid into a pot.")]
+    events = timeline.build_events(records)
+    assert len(events) == 1
+    assert "visual_only" in events[0].order_flags
+    assert "needs_view" in events[0].order_flags
+    assert events[0].evidence_ids == ["v1"]
+
+
+def test_a_name_only_a_model_guessed_never_reaches_the_step():
+    """pour_b: the caption is blacked out, so the liquid is not water."""
+    records = [view("v1", 1000,
+                    "Pouring water into a pot. A pot with yellow grains.")]
+    events = timeline.build_events(records)
+    assert "water" not in events[0].action.lower()
+    assert "something" in events[0].action.lower()
+    use = events[0].uses[0]
+    assert use.identity_status == "unknown"
+    assert use.amount.value is None
+    # The model's own words survive as evidence, where they are attributable.
+    assert "water" in records[0].raw
+
+
+def test_a_name_a_caption_confirms_is_left_alone():
+    """pour_a: the same pour, with the label visible."""
+    records = [
+        overlay("o1", 1000, "WATER - 1.5 cup", "ingredient"),
+        view("v1", 1200, "Pouring water into a pot."),
+    ]
+    events = timeline.build_events(records)
+    water = [u for e in events for u in e.uses if u.name == "water"]
+    assert water and water[0].amount.value == "1.5"
+    assert all(u.identity_status != "unknown" for u in water)
+
+
+def test_an_unidentified_addition_becomes_a_question_with_a_labelled_guess():
+    records = [view("v1", 1000, "Pouring water into a pot.")]
+    events = timeline.build_events(records)
+    questions = timeline.questions_for(events, records)
+    assert len(questions) == 1
+    assert "what went into the pan" in questions[0].prompt.lower()
+    assert [o.value for o in questions[0].options] == ["water"]
+    assert questions[0].field_path.endswith(".name")
+
+
+def test_answering_the_identity_question_names_the_ingredient():
+    from andaaz.models import Run
+    run = Run(run_id="t", duration_ms=2500)
+    run.evidence = [view("v1", 1000, "Pouring water into a pot.")]
+    run.events = timeline.build_events(run.evidence)
+    run.questions = timeline.questions_for(run.events, run.evidence)
+
+    assert timeline.answer(run, run.questions[0].id,
+                           run.questions[0].options[0]) is True
+    use = run.events[0].uses[0]
+    assert use.name == "water"
+    assert use.identity_status == "stated"
+    # ...and it is recorded as the cook's word, not the model's.
+    assert any(run.by_id(i).source == "user" for i in use.name_evidence_ids)
+    # The amount is still unknown. Naming a thing says nothing about how much.
+    assert use.amount.value is None
+
+
+def test_a_shot_of_the_finished_dish_over_the_titles_is_not_a_step():
+    records = [
+        view("v1", 1000, "A pot of finished soup being stirred."),
+        overlay("o1", 16000, "TOOR DAL - half cup", "ingredient"),
+    ]
+    events = timeline.build_events(records)
+    assert all("visual_only" not in e.order_flags for e in events)
+
+
+def test_a_view_of_a_moment_a_caption_already_covers_adds_no_second_step():
+    records = [
+        overlay("o1", 26000, "WATER - 1.5 cup", "ingredient"),
+        view("v1", 26500, "A person is pouring water into a pot."),
+    ]
+    events = timeline.build_events(records)
+    assert len(events) == 1
+
+
+def test_the_model_repeating_itself_does_not_repeat_the_step():
+    records = [view("v1", 1000, "A person is stirring a pot."),
+               view("v2", 2000, "A person is stirring a pot."),
+               view("v3", 3000, "A person is stirring a pot.")]
+    events = timeline.build_events(records)
+    assert len(events) == 1
