@@ -125,8 +125,16 @@ def test_an_ingredient_whose_amount_could_not_be_read_is_still_a_step():
     ]
     events = build(unreadable)
     onion = next(u for e in events for u in e.uses if u.name == "onion")
-    assert onion.amount.status == "unknown"
+    # "halt" is "half" with a t for the f, and it sits exactly where the
+    # amount belongs. Nothing is published, and the cook is offered the
+    # reading beside the crop it came from.
+    assert onion.amount.status == "review"
     assert onion.amount.value is None
+    assert [a.value for a in onion.amount.alternatives] == ["1/2"]
+    assert "halt" in onion.amount.alternatives[0].raw, (
+        "the word the caption actually had must be in front of them")
+    questions = timeline.questions_for(events, unreadable)
+    assert any("onion" in q.prompt for q in questions)
 
 
 # --- vagueness survives ----------------------------------------------------

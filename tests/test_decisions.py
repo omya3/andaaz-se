@@ -239,3 +239,54 @@ def test_nothing_published_is_unsupported_in_any_of_these():
         run = assemble(case)
         assert not [p for p in validate.check(run, apply_fixes=False)
                     if p.severity == "degrade"]
+
+
+# --- readings the cook has to settle ----------------------------------------
+
+def test_a_setting_whose_count_was_never_read_is_still_a_step():
+    run = assemble([
+        record("o1", "DAL - 1 cup", role="ingredient", at=10_000,
+               numeric_support=3),
+        record("o2", "WHISTLE", role="setting", at=40_000,
+               support=1, numeric_support=0, flags=["single_frame"]),
+    ])
+    stage = next(e for e in run.events if "o2" in e.evidence_ids)
+    setting = next(p for p in stage.parameters if p.kind == "setting")
+    assert setting.status == "review"
+    assert setting.unit == "whistle"
+    assert setting.value is None
+    assert any("whistle" in q.prompt.lower() for q in run.questions), (
+        "a pressure stage with an unread count is worth one question")
+
+
+def test_a_typed_answer_is_read_by_the_same_grammar_as_the_captions():
+    run = assemble([
+        record("o1", "DAL - 1 cup", role="ingredient", at=10_000,
+               numeric_support=3),
+        record("o2", "WHISTLE", role="setting", at=40_000,
+               support=1, numeric_support=0),
+    ])
+    question = next(q for q in run.questions if "whistle" in q.prompt.lower())
+    assert timeline.answer(run, question.id,
+                           timeline.read_answer("three whistles"))
+    assert ("setting", "3") in published(run)
+    assert not validate.check(run, apply_fixes=False)
+
+
+def test_a_typed_answer_with_no_amount_in_it_settles_nothing():
+    assert timeline.read_answer("I really cannot tell") is None
+
+
+def test_a_word_the_reader_mangled_is_offered_and_never_published():
+    run = assemble([
+        record("o1", "TURMERIC - naif tsp", role="ingredient_mention",
+               at=20_000, support=6, numeric_support=6),
+    ])
+    turmeric = next(u for e in run.events for u in e.uses
+                    if u.name == "turmeric")
+    assert turmeric.amount.value is None, "the caption did not say half"
+    assert turmeric.amount.status == "review"
+    assert [(a.value, a.unit) for a in turmeric.amount.alternatives] == \
+        [("1/2", "tsp")]
+    assert "naif" in turmeric.amount.alternatives[0].raw
+    assert "1/2" not in all_text(run)

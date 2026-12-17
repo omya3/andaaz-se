@@ -7,9 +7,23 @@ The reference is read here and nowhere else. Nothing in `andaaz/` can see it,
 there is no path from a filename to a recipe, and the extractor is handed the
 video alone - otherwise this measures the test rather than the app.
 
-What it reports is what the acceptance plan asks for, plus the two numbers
-that matter more than any of it: how much the app published that no source
-supports, and how much it left open.
+Three things this is careful about, because the previous version was not:
+
+- A setting is scored. A wrong whistle count used to be invisible in the
+  totals, which meant the one field most likely to be wrong was the one
+  field nobody counted.
+- Each prediction matches at most one reference row and each row at most one
+  prediction, so a step emitted twice is a duplicate rather than two hits.
+- Precision and recall are both reported, with their denominators. "14
+  correct" says nothing without knowing 14 out of how many offered and how
+  many existed.
+
+Everything is scored twice: as the app produced it, and again after the open
+questions are answered from the reference, which is what a cook sitting in
+front of the review panel would do. A blank answer is not a pass.
+
+These numbers describe one clip. They are not an accuracy claim for video in
+general, and the only way to get one of those is more footage.
 """
 from __future__ import annotations
 
@@ -18,14 +32,20 @@ import csv
 import json
 import re
 import sys
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from andaaz import lexicon as L  # noqa: E402
-from andaaz import pipeline  # noqa: E402
-from andaaz.quantities import parse, scan  # noqa: E402
+from andaaz import pipeline, timeline  # noqa: E402
+from andaaz.models import Alternative  # noqa: E402
+from andaaz.quantities import parse  # noqa: E402
 
+# How far a caption may lead or lag the moment it describes. From
+# docs/ACCEPTANCE.md: inside the interval, or within 1.5 s of its nearest end.
 MATCH_WINDOW_MS = 1500
 
 
@@ -37,271 +57,414 @@ def fold(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def load_reference(path: Path) -> list[dict]:
-    return list(csv.DictReader(path.open()))
+# --- what the reference says -----------------------------------------------
+
+@dataclass
+class Truth:
+    id: str
+    kind: str                 # quantity | setting | step
+    subject: str
+    anchor_ms: int
+    value: str = ""
+    unit: str = ""
+    stage: str = ""
+    caption: str = ""
 
 
-def score(run, rows: list[dict]) -> dict:
-    cooking = [r for r in rows if r["role"] not in ("preview", "heading")]
-    previews = [r for r in rows if r["role"] in ("preview", "heading")]
-    ingredients = [r for r in cooking if r["role"] == "ingredient"]
-    priced = [r for r in ingredients if r["quantity"]]
+def read_reference(path: Path) -> tuple[list[dict], list[Truth]]:
+    rows = list(csv.DictReader(path.open()))
+    truths: list[Truth] = []
+    for row in rows:
+        if row["role"] in ("preview", "heading"):
+            continue
+        anchor = int(float(row["anchor_s"]) * 1000)
+        if row["role"] == "ingredient" and row["quantity"]:
+            truths.append(Truth(row["id"], "quantity", row["subject"], anchor,
+                                row["quantity"], row["unit"], row["stage"],
+                                row["caption"]))
+        elif row["role"] == "setting" and row["quantity"]:
+            truths.append(Truth(row["id"], "setting",
+                                L.find_unit(row["unit"])[0] or row["unit"],
+                                anchor, row["quantity"], row["unit"],
+                                row["stage"], row["caption"]))
+        else:
+            truths.append(Truth(row["id"], "step", row["subject"], anchor,
+                                stage=row["stage"], caption=row["caption"]))
+    return rows, truths
 
-    evidence = run.evidence
-    report: dict = {}
+
+# --- what the app produced -------------------------------------------------
+
+@dataclass
+class Guess:
+    kind: str
+    subject: str
+    start_ms: int
+    end_ms: int
+    status: str
+    value: Optional[str] = None
+    unit: Optional[str] = None
+    event_id: str = ""
+    identity: str = "stated"
+    matched: Optional[str] = None     # the truth id it was spent on
+
+    @property
+    def published(self) -> bool:
+        return self.status in ("explicit", "confirmed") and self.value is not None
+
+
+def guesses(run) -> list[Guess]:
+    out: list[Guess] = []
+    for event in run.events:
+        start = event.start_ms or 0
+        end = event.end_ms or start
+        for use in event.uses:
+            out.append(Guess("quantity", use.name, start, end,
+                             use.amount.status, use.amount.value,
+                             use.amount.unit, event.id, use.identity_status))
+        for claim in event.parameters:
+            if claim.kind == "duration":
+                continue
+            out.append(Guess("setting", claim.unit or claim.kind, start, end,
+                             claim.status, claim.value, claim.unit, event.id))
+    return out
+
+
+def same_amount(guess: Guess, truth: Truth) -> bool:
+    """Equal as amounts, and in the same unit family. A blank never passes."""
+    if guess.value is None or not truth.value:
+        return False
+    wanted = parse(f"{truth.value} {truth.unit}".strip())
+    got = parse(f"{guess.value} {guess.unit or ''}".strip())
+    if wanted.value_num is None or got.value_num is None:
+        return False
+    if abs(wanted.value_num - got.value_num) > 1e-9:
+        return False
+    want_unit = (L.find_unit(truth.unit)[0] or "count") if truth.unit else "count"
+    return (guess.unit or "count") == want_unit
+
+
+def in_window(guess: Guess, truth: Truth) -> bool:
+    return (guess.start_ms - MATCH_WINDOW_MS <= truth.anchor_ms
+            <= guess.end_ms + MATCH_WINDOW_MS)
+
+
+def pair_up(truths: list[Truth], found: list[Guess], kind: str) -> dict:
+    """One prediction per reference row, one row per prediction.
+
+    Closest in time wins, so a step the app emitted twice spends one guess on
+    the row and leaves the other to be counted as a duplicate rather than
+    quietly confirming the same fact a second time.
+    """
+    pairs: dict[str, Guess] = {}
+    pool = [g for g in found if g.kind == kind and g.matched is None]
+    for truth in sorted(truths, key=lambda t: t.anchor_ms):
+        if truth.kind != kind:
+            continue
+        near = [g for g in pool
+                if g.matched is None
+                and L.same_subject(g.subject, truth.subject)
+                and in_window(g, truth)]
+        if not near:
+            continue
+        best = min(near, key=lambda g: abs(g.start_ms - truth.anchor_ms))
+        best.matched = truth.id
+        pairs[truth.id] = best
+    return pairs
+
+
+# --- the report ------------------------------------------------------------
+
+@dataclass
+class Tally:
+    correct: list[str] = field(default_factory=list)
+    wrong: list[str] = field(default_factory=list)
+    unresolved: list[str] = field(default_factory=list)
+    missed: list[str] = field(default_factory=list)
+
+    @property
+    def offered(self) -> int:
+        """How many the app was willing to publish: the precision denominator."""
+        return len(self.correct) + len(self.wrong)
+
+    @property
+    def existed(self) -> int:
+        return (len(self.correct) + len(self.wrong)
+                + len(self.unresolved) + len(self.missed))
+
+    def line(self, label: str) -> str:
+        precision = f"{len(self.correct)}/{self.offered}" if self.offered else "0/0"
+        recall = f"{len(self.correct)}/{self.existed}" if self.existed else "0/0"
+        return (f"{label:<22} precision {precision:<8} recall {recall:<8} "
+                f"wrong {len(self.wrong)}  unresolved {len(self.unresolved)}  "
+                f"missed {len(self.missed)}")
+
+
+def tally_for(truths: list[Truth], found: list[Guess], kind: str) -> Tally:
+    pairs = pair_up(truths, found, kind)
+    tally = Tally()
+    for truth in truths:
+        if truth.kind != kind:
+            continue
+        guess = pairs.get(truth.id)
+        if guess is None:
+            tally.missed.append(f"{truth.id} {truth.subject} "
+                                f"{truth.value} {truth.unit}".strip())
+        elif not guess.published:
+            tally.unresolved.append(f"{truth.id} {truth.subject} "
+                                    f"[{guess.status}]")
+        elif same_amount(guess, truth):
+            tally.correct.append(truth.id)
+        else:
+            tally.wrong.append(
+                f"{truth.id} {truth.subject}: published "
+                f"{guess.value} {guess.unit or ''} - reference "
+                f"{truth.value} {truth.unit}".strip())
+    return tally
+
+
+def score(run, rows: list[dict], truths: list[Truth], seconds: float) -> dict:
+    found = guesses(run)
+    report: dict = {"runtime_seconds": round(seconds, 1)}
 
     # 1. did the reader see the caption at all, at roughly the right time
+    cooking = [r for r in rows if r["role"] not in ("preview", "heading")]
     seen, missed = 0, []
     for row in cooking:
         anchor = float(row["anchor_s"]) * 1000
         wanted = fold(row["caption"])
-        hit = any(
-            wanted in fold(e.raw)
-            and (e.start_ms or 0) - MATCH_WINDOW_MS <= anchor
-            <= (e.end_ms or 0) + MATCH_WINDOW_MS
-            for e in evidence
-        )
+        hit = any(wanted in fold(e.raw)
+                  and (e.start_ms or 0) - MATCH_WINDOW_MS <= anchor
+                  <= (e.end_ms or 0) + MATCH_WINDOW_MS
+                  for e in run.evidence)
         seen += hit
         if not hit:
             missed.append(f'{row["id"]} {row["caption"]}')
     report["local_capture"] = {"got": seen, "of": len(cooking),
                                "target": 20, "missed": missed}
 
-    # 2. did the right ingredient end up in a step at the right moment
-    uses = [(e, u) for e in run.events for u in e.uses]
-    found, absent = 0, []
-    for row in ingredients:
-        anchor = float(row["anchor_s"]) * 1000
-        match = [
-            (e, u) for e, u in uses
-            if u.name == row["subject"]
-            and (e.start_ms or 0) - MATCH_WINDOW_MS <= anchor
-            <= (e.end_ms or 0) + MATCH_WINDOW_MS
-        ]
-        found += bool(match)
-        if not match:
-            absent.append(f'{row["id"]} {row["subject"]}')
-    report["ingredient_recovery"] = {"got": found, "of": len(ingredients),
-                                     "target": 18, "missed": absent}
-
-    # 3. of the quantities that were stated, how many did we publish correctly,
-    #    and - the number that actually matters - how many did we get wrong
-    right, wrong, open_items = 0, [], 0
-    for row in priced:
-        anchor = float(row["anchor_s"]) * 1000
-        match = [
-            u for e, u in uses
-            if u.name == row["subject"]
-            and (e.start_ms or 0) - MATCH_WINDOW_MS <= anchor
-            <= (e.end_ms or 0) + MATCH_WINDOW_MS
-        ]
-        if not match:
-            continue
-        amount = match[0].amount
-        if amount.status not in ("explicit", "confirmed"):
-            open_items += 1
-            continue
-        expected = parse(f'{row["quantity"]} {row["unit"]}'.strip())
-        got_value = amount.value
-        same_value = (
-            got_value == row["quantity"]
-            or (expected.value_num is not None
-                and parse(f"{got_value} {amount.unit or ''}").value_num
-                == expected.value_num)
-        )
-        same_unit = (amount.unit or "count") == (
-            L.find_unit(row["unit"])[0] or "count" if row["unit"] else "count")
-        if same_value and same_unit:
-            right += 1
-        else:
-            wrong.append(
-                f'{row["id"]} {row["subject"]}: published '
-                f'{got_value} {amount.unit}, reference '
-                f'{row["quantity"]} {row["unit"]}'
-            )
-    report["explicit_quantities"] = {
-        "correct": right, "of": len(priced), "target": 14,
-        "wrong": wrong, "left_open": open_items,
+    # 2. the right ingredient in a step at the right moment, amount aside
+    ingredients = [r for r in cooking if r["role"] == "ingredient"]
+    named = [Truth(r["id"], "quantity", r["subject"],
+                   int(float(r["anchor_s"]) * 1000), stage=r["stage"])
+             for r in ingredients]
+    placed = pair_up(named, [Guess(g.kind, g.subject, g.start_ms, g.end_ms,
+                                   g.status, g.value, g.unit, g.event_id,
+                                   g.identity) for g in found], "quantity")
+    report["ingredient_recovery"] = {
+        "got": len(placed), "of": len(named), "target": 18,
+        "missed": [f'{t.id} {t.subject}' for t in named if t.id not in placed],
     }
 
-    # 4. anything published that no source supports
-    report["unsupported"] = unsupported(run)
+    # 3. the amounts and the settings, counted apart
+    for guess in found:
+        guess.matched = None
+    quantities = tally_for(truths, found, "quantity")
+    for guess in found:
+        if guess.kind == "setting":
+            guess.matched = None
+    settings = tally_for(truths, found, "setting")
+    report["quantities"] = vars(quantities)
+    report["settings"] = vars(settings)
 
-    # 5. every published claim points at a record that contains it
-    traced, untraced = 0, []
-    for event, use in uses:
-        amount = use.amount
-        if amount.status not in ("explicit", "confirmed"):
-            continue
-        sources = [run.by_id(i) for i in amount.evidence_ids]
-        shown = "-".join(amount.range) if amount.range else amount.value
-        if any(s and supports(s.raw, amount) for s in sources):
-            traced += 1
-        else:
-            untraced.append(f"{use.name} = {shown}")
-    report["traceability"] = {"traced": traced,
-                              "of": traced + len(untraced),
-                              "untraced": untraced}
-
-    # 6. a photo only counts if it opens
-    report["checkpoints"] = {"photos": run.photo_count,
-                             "steps_wanting_one": sum(
-                                 1 for e in run.events
-                                 if "needs_view" in e.order_flags)}
-
-    # 7. the repeats that a name-based merge would have destroyed
-    report["settings"] = [
-        {"at": round((e.start_ms or 0) / 1000, 1), "action": e.action,
-         "value": p.value, "unit": p.unit}
-        for e in run.events for p in e.parameters if p.kind == "setting"
+    # 4. what the app said that the reference does not have
+    spare = [g for g in found if g.matched is None]
+    report["false_additions"] = [
+        f"{g.subject} at {g.start_ms / 1000:.1f}s "
+        f"({g.value} {g.unit or ''})".strip()
+        for g in spare
+        if g.kind == "quantity" and g.published and g.identity == "stated"
     ]
-    report["repeats"] = {
-        name: [
-            {"stage": e.stage, "at": round((e.start_ms or 0) / 1000, 1),
-             "amount": u.amount.value, "unit": u.amount.unit,
-             "status": u.amount.status}
-            for e, u in uses if u.name == name
-        ]
-        for name in ("water", "turmeric")
-    }
+    report["unnamed_additions"] = sum(
+        1 for g in found if g.kind == "quantity" and g.identity == "unknown")
+    seen_steps: dict[tuple, int] = {}
+    for guess in found:
+        key = (guess.kind, guess.subject, guess.matched)
+        if guess.matched is not None:
+            seen_steps[key] = seen_steps.get(key, 0) + 1
+    report["duplicate_steps"] = sum(n - 1 for n in seen_steps.values() if n > 1)
 
-    # 8. nothing from the preview became a step
-    leaked = [r["id"] for r in previews
-              if any(fold(r["caption"]) in fold(run.by_id(i).raw or "")
-                     for e in run.events for i in e.evidence_ids
-                     if run.by_id(i))]
-    report["preview_leaked_into_steps"] = leaked
+    # 5. nothing published that its own sources do not hold
+    unsupported, traced, total_claims = [], 0, 0
+    for event in run.events:
+        for claim in [u.amount for u in event.uses] + list(event.parameters):
+            if not claim.is_published:
+                continue
+            total_claims += 1
+            sources = [run.by_id(i) for i in claim.evidence_ids]
+            if not sources or not any(s for s in sources):
+                unsupported.append(f"{event.id} {claim.value}")
+                continue
+            from andaaz import decide as D
+            if any(s and D.supports(s.raw, claim.value, claim.unit, claim.range)
+                   for s in sources):
+                traced += 1
+            else:
+                unsupported.append(
+                    f"{event.id} {claim.value} {claim.unit or ''}".strip())
+    report["unsupported_output"] = unsupported
+    report["traceability"] = {"got": traced, "of": total_claims}
 
-    report["result_kind"] = run.result_kind
-    report["reason"] = run.reason
-    report["open_questions"] = [q.prompt for q in run.questions]
-    report["branches"] = {k: f"{v.state}: {v.reason}" if v.reason else v.state
-                          for k, v in run.branches.items()}
-    report["coverage"] = run.coverage
+    # 6. the preview must never become a step
+    preview_ids = {r["id"] for r in rows if r["role"] in ("preview", "heading")}
+    leaked = []
+    for row in rows:
+        if row["id"] not in preview_ids:
+            continue
+        anchor = float(row["anchor_s"]) * 1000
+        for event in run.events:
+            if not event.uses:
+                continue
+            if (event.start_ms or 0) - MATCH_WINDOW_MS <= anchor \
+                    <= (event.end_ms or 0) + MATCH_WINDOW_MS:
+                leaked.append(f'{row["id"]} -> {event.id}')
+    report["preview_leaked"] = leaked
+
+    report["result"] = {"kind": run.result_kind, "reason": run.reason}
+    report["questions"] = [q.prompt for q in run.questions
+                           if q.response is None]
+    report["coverage"] = dict(run.coverage)
+    report["branches"] = {k: v.state for k, v in run.branches.items()}
+    report["repeats"] = [
+        f"{u.name:<10} {e.stage:<9} {(e.start_ms or 0) / 1000:6.1f}s  "
+        f"{u.amount.value} {u.amount.unit or ''} [{u.amount.status}]"
+        for e in run.events for u in e.uses
+        if sum(1 for e2 in run.events for u2 in e2.uses
+               if u2.name == u.name) > 1
+    ]
     return report
 
 
-def supports(raw: str, amount) -> bool:
-    """Does this source text actually carry this number?
+# --- answering from the reference ------------------------------------------
 
-    Compared as values, not as strings. A caption reading "half cup" does
-    support a published 1/2 cup - that is a rendering of what it says, not an
-    addition to it. A caption reading "1 tsp" does not support 2 tsp however
-    the strings line up.
+def answer_from_reference(run, truths: list[Truth]) -> int:
+    """Settle the open questions the way a cook with the video would.
+
+    This is the second score: how good the recipe is once someone has spent
+    a minute in the review panel. The reference is allowed in here and
+    nowhere upstream, and an answer only counts when one of the readings the
+    app actually offered is the right one - inventing the correct value and
+    handing it back would be scoring a conversation with ourselves.
     """
-    wanted = [amount.value] if amount.value else list(amount.range or [])
-    if not wanted:
-        return False
-    numbers = []
-    for found in scan(raw):
-        numbers.extend([found.value] if found.value else list(found.range or []))
-    as_numbers = {parse(n).value_num for n in numbers if n}
-    return all(parse(w).value_num in as_numbers for w in wanted)
+    settled = 0
+    for question in list(run.questions):
+        if question.response is not None:
+            continue
+        when = 0
+        for source_id in question.source_ids:
+            record = run.by_id(source_id)
+            if record is not None and record.time_ms is not None:
+                when = record.time_ms
+                break
+        wanted = [t for t in truths
+                  if t.value and abs(t.anchor_ms - when) <= 4000]
+        picked: Optional[Alternative] = None
+        for truth in wanted:
+            for option in question.options:
+                if option.value is None:
+                    continue
+                guess = Guess("quantity", truth.subject, when, when,
+                              "explicit", option.value, option.unit)
+                if same_amount(guess, truth):
+                    picked = option
+                    break
+            if picked:
+                break
+        if picked is not None and timeline.answer(run, question.id, picked):
+            settled += 1
+    return settled
 
 
-def unsupported(run) -> dict:
-    """Numbers and names on screen that no record backs up.
+# --- printing --------------------------------------------------------------
 
-    The target is zero, and a non-zero answer here is the only kind of
-    failure this project cannot live with: everything else is a gap, and a
-    gap is allowed to exist.
-    """
-    raw = " ".join(fold(e.raw) for e in run.evidence)
-    invented_numbers, invented_names = [], []
-    for event in run.events:
-        for use in event.uses:
-            amount = use.amount
-            if amount.status in ("explicit", "confirmed"):
-                shown = "-".join(amount.range) if amount.range else amount.value
-                cited = [run.by_id(i) for i in amount.evidence_ids]
-                if not any(s and supports(s.raw, amount) for s in cited):
-                    invented_numbers.append(f"{use.name}: {shown}")
-            if not any(use.name.split()[0] in fold(run.by_id(i).raw)
-                       for i in use.name_evidence_ids if run.by_id(i)):
-                invented_names.append(use.name)
-        for parameter in event.parameters:
-            cited = [run.by_id(i) for i in parameter.evidence_ids]
-            if parameter.value and not any(s and supports(s.raw, parameter)
-                                           for s in cited):
-                invented_numbers.append(f"{event.action}: {parameter.value}")
-    return {"numbers": invented_numbers, "names": invented_names,
-            "total": len(invented_numbers) + len(invented_names)}
+def show(name: str, report: dict, heading: str) -> None:
+    print()
+    print("=" * 72)
+    print(f"{name} - {heading}")
+    print("=" * 72)
+    capture = report["local_capture"]
+    print(f"{'Local capture':<22} {capture['got']}/{capture['of']} captions "
+          f"(target >= {capture['target']})")
+    recovery = report["ingredient_recovery"]
+    print(f"{'Ingredient recovery':<22} {recovery['got']}/{recovery['of']} "
+          f"(target >= {recovery['target']})")
+    print(Tally(**report["quantities"]).line("Quantities"))
+    print(Tally(**report["settings"]).line("Settings"))
+    traced = report["traceability"]
+    print(f"{'Traceability':<22} {traced['got']}/{traced['of']} published "
+          f"claims carry a source that holds them")
+    print(f"{'Unsupported output':<22} {len(report['unsupported_output'])} "
+          f"(target 0)")
+    print(f"{'False additions':<22} {len(report['false_additions'])}")
+    print(f"{'Duplicate steps':<22} {report['duplicate_steps']}")
+    print(f"{'Unnamed additions':<22} {report['unnamed_additions']}")
+    print(f"{'Preview leaked in':<22} {len(report['preview_leaked']) or 'none'}")
+    print(f"{'Open questions':<22} {len(report['questions'])}")
+    print(f"{'Runtime':<22} {report['runtime_seconds']}s")
+    print(f"{'Result':<22} {report['result']['kind']} "
+          f"- {report['result']['reason']}")
+
+    for label, key in (("Wrong", "wrong"), ("Missed", "missed"),
+                       ("Unresolved", "unresolved")):
+        for group in ("quantities", "settings"):
+            items = report[group][key]
+            if items:
+                print(f"\n{label} {group}:")
+                for item in items:
+                    print(f"    {item}")
+    if report["false_additions"]:
+        print("\nPublished with no reference row:")
+        for item in report["false_additions"]:
+            print(f"    {item}")
+    if report["repeats"]:
+        print("\nRepeated ingredients, kept apart:")
+        for item in report["repeats"]:
+            print(f"    {item}")
+    if report["questions"]:
+        print("\nStill open, put to the cook:")
+        for item in report["questions"]:
+            print(f"    {item}")
+    if report["local_capture"]["missed"]:
+        print("\nCaptions missed entirely:")
+        for item in report["local_capture"]["missed"]:
+            print(f"    {item}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("video", type=Path)
-    parser.add_argument("reference", type=Path, nargs="?",
-                        default=Path("docs/sambar_reference.csv"))
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("video")
+    parser.add_argument("reference")
     parser.add_argument("--cloud", action="store_true",
-                        help="also use the configured AWS branches (billed)")
+                        help="allow the AWS branches (costs money)")
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    run = pipeline.preview(
-        args.video, allow_cloud=args.cloud,
-        on_progress=lambda m: print(f"  · {m}", file=sys.stderr))
-    result = score(run, load_reference(args.reference))
+    video, reference = Path(args.video), Path(args.reference)
+    if not video.exists() or not reference.exists():
+        print("need both a video and a reference csv", file=sys.stderr)
+        return 2
+
+    rows, truths = read_reference(reference)
+    started = time.monotonic()
+    run = pipeline.preview(video, lambda m: print(f"  . {m}", file=sys.stderr),
+                           allow_cloud=args.cloud)
+    elapsed = time.monotonic() - started
+
+    before = score(run, rows, truths, elapsed)
+    settled = answer_from_reference(run, truths)
+    after = score(run, rows, truths, elapsed)
+    after["answered"] = settled
 
     if args.json:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        print(json.dumps({"before_edits": before, "after_corrections": after},
+                         indent=2, ensure_ascii=False))
         return 0
 
-    def line(label, body):
-        print(f"{label:<28} {body}")
-
-    print(f"\n{'=' * 72}\n{args.video.name} - measured, not estimated\n{'=' * 72}")
-    capture = result["local_capture"]
-    line("Local capture", f"{capture['got']}/{capture['of']} captions "
-                          f"(target >= {capture['target']})")
-    recovery = result["ingredient_recovery"]
-    line("Ingredient recovery", f"{recovery['got']}/{recovery['of']} "
-                                f"(target >= {recovery['target']})")
-    quantities = result["explicit_quantities"]
-    line("Correct quantities", f"{quantities['correct']}/{quantities['of']} "
-                               f"(target >= {quantities['target']}), "
-                               f"{len(quantities['wrong'])} wrong, "
-                               f"{quantities['left_open']} left open")
-    line("Unsupported output", f"{result['unsupported']['total']} (target 0)")
-    traceability = result["traceability"]
-    line("Traceability", f"{traceability['traced']}/{traceability['of']}")
-    checkpoints = result["checkpoints"]
-    line("Checkpoint photos", f"{checkpoints['photos']} of "
-                              f"{checkpoints['steps_wanting_one']} steps")
-    line("Preview leaked in", result["preview_leaked_into_steps"] or "none")
-    line("Result", f"{result['result_kind']} - {result['reason']}")
-    if run.usage.get("bedrock_calls"):
-        line("AWS used", f"{run.usage['bedrock_calls']} Bedrock calls, "
-                         f"{run.usage['images_sent']} images, "
-                         f"{run.usage['input_tokens']:,} in / "
-                         f"{run.usage['output_tokens']:,} out tokens")
-
-    print("\nPressure stages found:")
-    for item in result["settings"] or [{"at": 0, "value": "none", "unit": ""}]:
-        print(f"    {item['at']:6.1f}s  {item['value']} {item['unit'] or ''}")
-
-    print("\nRepeated ingredients, kept apart:")
-    for name, rows in result["repeats"].items():
-        for row in rows:
-            print(f"    {name:10} {row['stage']:9} {row['at']:6.1f}s  "
-                  f"{row['amount']} {row['unit'] or ''} [{row['status']}]")
-
-    if quantities["wrong"]:
-        print("\nWRONG published values:")
-        for item in quantities["wrong"]:
-            print("   ", item)
-    if result["unsupported"]["total"]:
-        print("\nUNSUPPORTED output:")
-        for item in result["unsupported"]["numbers"] + result["unsupported"]["names"]:
-            print("   ", item)
-
-    print("\nStill open, put to the cook:")
-    for prompt in result["open_questions"] or ["(none)"]:
-        print("   ", prompt)
-    print("\nCaptions missed entirely:")
-    for item in capture["missed"] or ["(none)"]:
-        print("   ", item)
-    print()
+    show(video.name, before, "as the app produced it")
+    show(video.name, after,
+         f"after answering {settled} of {len(before['questions'])} questions "
+         f"from the reference")
+    print("\nOne clip. Not an accuracy claim for video in general.")
     return 0
 
 

@@ -200,13 +200,27 @@ def _gather(ordered: list[Evidence], stage_of: dict[str, int],
                 else _instruction_slot(slots, item, stage))
         slot.note_record(item)
         for mention in mentions:
-            reading = None
-            if mention.amount is not None:
-                reading = D.Reading(evidence=item, amount=mention.amount,
-                                    subject=mention.name,
-                                    preparation=mention.preparation,
-                                    competing=reads)
-            slot.note_mention(mention.name, reading, mention.preparation)
+            # A mention with no readable amount still joins the readings, so
+            # that the decision can see the words the number should have
+            # been in. "ONION - halt, petals" has no number in it and has a
+            # word sitting exactly where one belongs.
+            amount = mention.amount or Q.Amount(raw=mention.raw_span,
+                                                status="unknown")
+            slot.note_mention(
+                mention.name,
+                D.Reading(evidence=item, amount=amount, subject=mention.name,
+                          preparation=mention.preparation, competing=reads),
+                mention.preparation)
+        counted = L.find_unit(item.raw)[0]
+        if counted in L.COUNTED_SETTINGS and not any(
+                a.kind == "setting" for a in leftover):
+            # The setting word was read and its number was not. Dropping the
+            # record would delete the pressure stage; keeping it with an
+            # empty count keeps the step and asks about the number.
+            slot.params.setdefault("setting", []).append(D.Reading(
+                evidence=item, subject="setting", competing=reads,
+                amount=Q.Amount(raw=item.raw.strip(), unit=counted,
+                                kind="setting", status="unknown")))
         for amount in leftover:
             if amount.kind not in PARAM_ROLE:
                 # A number with no ingredient and no unit of time is not an
@@ -301,7 +315,11 @@ def build_events(evidence: list[Evidence],
                 continue
             decision = D.decide(slot.params[kind])
             claim = decision.to_claim(kind=kind, role=PARAM_ROLE[kind])
-            if kind == "setting" and not claim.note:
+            if kind == "setting" and claim.status == "unknown" \
+                    and claim.unit in L.COUNTED_SETTINGS:
+                claim.status = "review"
+                claim.note = "the setting was on screen and the count was not"
+            elif kind == "setting" and not claim.note:
                 claim.note = "a count, not a duration - it is never minutes"
             event.parameters.append(claim)
         if not event.uses and _is_instruction(slot):
@@ -734,9 +752,21 @@ def _what_went_in(event: Event, use: IngredientUse,
 
 
 def classify_result(events: list[Event], evidence: list[Evidence],
-                    duration_ms: int | None) -> tuple[str, str]:
-    """How finished is this, honestly?"""
+                    duration_ms: int | None,
+                    branches: dict | None = None) -> tuple[str, str]:
+    """How finished is this, honestly?
+
+    A result is only a draft when every stream was actually examined. A clip
+    whose audio nobody listened to may have had the quantities said out loud,
+    and calling what we got a finished draft would be a claim about a stream
+    we never opened.
+    """
+    unseen = _streams_not_examined(branches or {})
     if not evidence:
+        if unseen:
+            return "insufficient", (
+                "nothing legible was found in what we did read, and "
+                + _list(unseen))
         return "insufficient", "nothing legible was found in the parts we could read"
     if not events:
         return "notes", "text was readable, but none of it described a step"
@@ -763,9 +793,43 @@ def classify_result(events: list[Event], evidence: list[Evidence],
     )
     if ends_mid_step:
         return "partial", "the clip ends while an ingredient is still going in"
+    measured = sum(1 for e in events for u in e.uses
+                   if u.amount.status in ("explicit", "confirmed", "vague"))
+    if not measured:
+        # Things went into a pan and nothing we could read said how much of
+        # any of them. That is a fragment of a recipe, not a draft of one.
+        return "partial", ("ingredients were named but nothing said how much "
+                           "of any of them")
     if unresolved:
         return "partial", f"{unresolved} quantities still need checking"
+    if unseen:
+        return "partial", _list(unseen)
     return "draft", ""
+
+
+# What each stream would have told us, said as a gap rather than a state.
+MISSED = {
+    "speech": "nobody listened to the audio",
+    "subtitle": "no subtitle track was read",
+    "overlay": "the text in the picture was not read",
+    "vision": "nobody looked at the pictures",
+}
+
+
+def _streams_not_examined(branches: dict) -> list[str]:
+    """Streams that were never actually inspected, however they got that way."""
+    out = []
+    for name, status in branches.items():
+        state = getattr(status, "state", status)
+        if state in ("skipped", "unavailable", "failed"):
+            out.append(MISSED.get(name, f"{name} was not read"))
+    return out
+
+
+def _list(gaps: list[str]) -> str:
+    if len(gaps) == 1:
+        return gaps[0]
+    return ", ".join(gaps[:-1]) + " and " + gaps[-1]
 
 
 def to_recipe(run: Run, title: str = "") -> Recipe:
@@ -896,18 +960,51 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
                     use.name_evidence_ids = list(dict.fromkeys(
                         use.name_evidence_ids + [user_id]))
                 event.action = instruction_for(event)
+                _recheck(run)
                 return True
             if f"{event.id}.uses.{use.name}.amount" == question.field_path:
                 _settle(use.amount, choice, user_id, note)
                 event.action = instruction_for(event)
+                _recheck(run)
                 return True
         for parameter in event.parameters:
             if f"{event.id}.parameters.{parameter.kind}" != question.field_path:
                 continue
             _settle(parameter, choice, user_id, note)
             event.action = instruction_for(event)
+            _recheck(run)
             return True
     return False
+
+
+def _recheck(run: Run) -> None:
+    """Run the last gate again over what the cook just changed.
+
+    An answer is a claim like any other, and it goes through the same check
+    as the readers' claims. A typed amount whose own record does not carry
+    it is taken back here rather than published because a person said it.
+    """
+    from . import validate
+
+    for problem in validate.check(run, apply_fixes=True):
+        if problem.severity == "degrade" and problem.what not in run.warnings:
+            run.warnings.append(f"withdrawn - {problem.where}: {problem.what}")
+
+
+def read_answer(text: str) -> Optional[Alternative]:
+    """What the cook typed, read with the same parser as everything else.
+
+    Their words go through the grammar that read the captions, so "half a
+    teaspoon" and "1/2 tsp" land in the same place, and a sentence with no
+    amount in it settles nothing rather than being stored as a number.
+    """
+    amount = Q.parse(text)
+    if not amount.is_numeric:
+        return None
+    return Alternative(source_id="user", raw=text.strip(),
+                       value="-".join(amount.range) if amount.range
+                       else amount.value,
+                       unit=amount.unit)
 
 
 def _settle(claim: Claim, choice: Optional[Alternative], user_id: str,

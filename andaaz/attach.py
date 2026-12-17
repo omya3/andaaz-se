@@ -26,6 +26,12 @@ class Mention:
     raw_span: str
     amount: Optional[Q.Amount] = None
     preparation: str = ""
+    # True when the name is the caption's own words rather than a canonical
+    # name from the lexicon. The vocabulary was built from five videos and
+    # is honestly partial; a cook who writes "BUTTER - 100 g" has told us
+    # the name, and throwing it away because we have not met it before
+    # loses a whole ingredient to our own ignorance.
+    literal: bool = False
 
 
 def attach(text: str) -> tuple[list[Mention], list[Q.Amount]]:
@@ -68,8 +74,74 @@ def attach(text: str) -> tuple[list[Mention], list[Q.Amount]]:
             preparation=", ".join(L.preparation_words(folded)),
         ))
 
+    if not mentions:
+        named = _label_subject(folded, attachable, claimed)
+        if named is not None:
+            mentions.append(named)
+
     unattached = [a for index, a in enumerate(attachable) if index not in claimed]
     return mentions, leftover + unattached
+
+
+# A label's subject is short. Three words is "extra virgin oil"; more than
+# that is a sentence, and a sentence is not an ingredient name.
+MAX_SUBJECT_WORDS = 3
+
+
+def _label_subject(folded: str, attachable: list[Q.Amount],
+                   claimed: set[int]) -> Optional[Mention]:
+    """An ingredient card for something the lexicon has never met.
+
+    Only label shape qualifies: a short noun phrase alone with an amount, as
+    in "BUTTER - 100 g". Anything carrying a verb, a state, a setting or a
+    vague phrase is an instruction that happens to contain a number, and
+    reading it as an ingredient would invent one.
+    """
+    if not attachable:
+        return None
+    index = next((i for i in range(len(attachable)) if i not in claimed), None)
+    if index is None:
+        return None
+    amount = attachable[index]
+    if L.has_any_verb(folded, L.ACTION_WORDS) or \
+            L.has_any_word(folded, L.STATE_WORDS) or \
+            L.has_any_word(folded, L.SETTING_WORDS) or \
+            L.find_vague(folded) is not None:
+        return None
+
+    # Card shape only, and only subject-then-amount. "3 INGREDIENT COOKIES"
+    # is a title and reads exactly like "100 g butter" to a parser; the
+    # difference is that an ingredient card names the thing first. For a
+    # word we do not know, that is the only shape safe enough to trust.
+    subject = _noun_phrase(folded[:amount.full_span[0]])
+    if subject is None or L.has_any_word(subject, TITLE_WORDS):
+        return None
+    claimed.add(index)
+    return Mention(name=subject, raw_span=folded.strip(), amount=amount,
+                   preparation=", ".join(L.preparation_words(folded)),
+                   literal=True)
+
+
+def _noun_phrase(text: str) -> Optional[str]:
+    """The words of `text`, if they could be the name of something."""
+    words = [w for w in L.fold_punctuation(text).split()
+             if w and not any(ch.isdigit() for ch in w)]
+    words = [w for w in words if w.lower() not in _NOT_A_NAME]
+    if not words or len(words) > MAX_SUBJECT_WORDS:
+        return None
+    name = " ".join(words).strip().lower()
+    if len(name) < 3 or L.find_unit(name)[0] is not None:
+        return None
+    return name
+
+
+_NOT_A_NAME = {"add", "of", "the", "a", "an", "and", "with", "to", "for",
+               "then", "now", "next", "some", "take", "use"}
+
+# Words that mean the card is about the video rather than about the pan.
+TITLE_WORDS = ["ingredient", "ingredients", "recipe", "recipes", "style",
+               "minutes", "mins", "easy", "quick", "homemade", "best",
+               "episode", "part", "ways", "tips"]
 
 
 # How far an amount may sit after its noun and still belong to it. Label

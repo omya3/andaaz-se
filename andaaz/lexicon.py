@@ -94,6 +94,11 @@ UNIT_ALIASES: dict[str, list[str]] = {
 # Units whose size nobody stated. Keep them; never convert them.
 INFORMAL_UNITS = {"spoon", "katori", "glass", "count"}
 
+# Settings that are counted. A card reading just "WHISTLE" has told us a
+# pressure stage happened and not how long it lasted, which is a step with
+# an unread setting rather than nothing at all.
+COUNTED_SETTINGS = {"whistle"}
+
 # A single addition larger than this is almost certainly a misread.
 PLAUSIBLE_MAX: dict[str, float] = {
     "tsp": 24, "tbsp": 24, "spoon": 24, "cup": 20, "katori": 10, "glass": 10,
@@ -398,3 +403,61 @@ def has_any_word(text: str, markers: list[str]) -> str | None:
 def preparation_words(text: str) -> list[str]:
     low = normalise(text).lower()
     return [w for w in PREP_WORDS if re.search(rf"\b{w}\b", low)]
+
+
+# --- near misses -----------------------------------------------------------
+# Characters Tesseract swaps for one another on the fonts these videos use.
+# This is a list of shapes, not of words: nothing here knows what a recipe
+# contains, and nothing it produces is ever published.
+
+CONFUSIONS = [
+    ("l", "t"), ("l", "i"), ("l", "1"), ("i", "t"), ("n", "h"), ("m", "rn"),
+    ("o", "0"), ("s", "5"), ("c", "e"), ("f", "t"), ("u", "v"), ("a", "o"),
+    ("g", "9"), ("b", "6"), ("r", "n"), ("w", "v"),
+]
+_SWAPS: set[frozenset] = {frozenset(pair) for pair in CONFUSIONS}
+
+# How many character swaps a word may be away from a number and still be
+# offered as a possible reading of it. Two, because "naif" is "half" with an
+# n for the h and an i for the l, and that is one caption, not a guess about
+# what the recipe probably says.
+MAX_SWAPS = 2
+
+
+def _swappable(left: str, right: str) -> bool:
+    return frozenset((left, right)) in _SWAPS
+
+
+def _within_swaps(word: str, target: str) -> bool:
+    """Same length, differing only in characters that look alike."""
+    if len(word) != len(target) or word == target:
+        return False
+    wrong = [(a, b) for a, b in zip(word, target) if a != b]
+    return len(wrong) <= MAX_SWAPS and all(_swappable(a, b) for a, b in wrong)
+
+
+# Words that look like a number and are not one. A caption that says "few"
+# is vague on purpose, and one that says "mix" is an instruction.
+_NOT_A_MISREAD = set(VAGUE_PHRASES) | set(ACTION_WORDS) | set(STATE_WORDS) | {
+    alias for aliases in UNIT_ALIASES.values() for alias in aliases
+} | {alias for aliases in INGREDIENTS.values() for alias in aliases}
+
+
+def near_word_numbers(text: str) -> list[tuple[str, str]]:
+    """Words in `text` that a number may have been misread as.
+
+    Offered to the cook as a possible reading beside the crop it came from,
+    and never published: "ONION - halt, petals" stays exactly as it was read,
+    with "half" as something they can confirm in one click. Repairing it
+    silently would be the app deciding what the caption said.
+    """
+    found: list[tuple[str, str]] = []
+    for word in re.findall(r"[^\W\d_]+", normalise(text).lower()):
+        if word in WORD_NUMBERS or word in _NOT_A_MISREAD or len(word) < 3:
+            continue
+        for number in WORD_NUMBERS:
+            if len(number) < 3 or not _within_swaps(word, number):
+                continue
+            if (word, number) not in found:
+                found.append((word, number))
+    return found

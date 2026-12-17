@@ -34,6 +34,7 @@ from typing import Callable, Optional
 import numpy as np
 from PIL import Image, ImageFilter
 
+from .attach import attach
 from . import lexicon as L
 from . import quantities as Q
 from .media import Frame
@@ -606,11 +607,19 @@ def tag_role(text: str) -> str:
         return "incidental"
     if L.TIMER_PATTERN.search(low):
         return "timer"
+    # Asked through attach, so that a card naming something the lexicon has
+    # never met - "BUTTER - 100 g" - is still an ingredient card. Deciding
+    # this on the lexicon alone meant our vocabulary silently decided what
+    # counted as an ingredient at all.
+    mentions, _leftover = attach(low)
     ingredients = L.find_ingredients(low)
     has_amount = bool(Q.scan(low)) or L.is_vague(low) is not None
-    if ingredients and has_amount:
+    if mentions and has_amount:
         return "ingredient"
     if L.has_any_word(low, L.SETTING_WORDS) and Q.scan(low):
+        return "setting"
+    if L.find_unit(low)[0] in L.COUNTED_SETTINGS:
+        # "WHISTLE" with the count unread is still a pressure stage.
         return "setting"
     # Action before state: "WHISK SMOOTH" is something to do, not something
     # to notice, and it is the doing that earns a frame of the pan.
@@ -618,7 +627,7 @@ def tag_role(text: str) -> str:
         return "action"
     if L.has_any_word(low, L.STATE_WORDS):
         return "state"
-    if ingredients:
+    if ingredients or mentions:
         return "ingredient_mention"
     return "note"
 

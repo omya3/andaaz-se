@@ -247,21 +247,41 @@ def _one_question(run: Run, question) -> None:
             st.markdown(f'<span class="why">&#9888;&#65038; {esc(reason)}'
                         f"</span>", unsafe_allow_html=True)
 
-        guessing = question.field_path.endswith(".name")
-        labels = []
-        for option in question.options:
-            text = f"{option.value or option.raw} {option.unit or ''}".strip()
-            labels.append(text + (" (a guess from the picture)" if guessing
-                                  else ""))
+        labels = _labels(question)
         choice = st.radio(
-            "What it should say", labels + ["Leave it unknown"],
+            "What it should say",
+            labels + ["Something else", "Leave it unknown"],
             key=f"q_{question.id}", index=None, label_visibility="collapsed",
         )
+        typed = ""
+        if choice == "Something else":
+            # Some readings come back with nothing legible to choose
+            # between - a whistle card whose count never resolved. The cook
+            # can see the crop and read it themselves.
+            typed = st.text_input(
+                "What does it say?", key=f"t_{question.id}",
+                placeholder="for example: 1/2 tsp, or 3 whistles",
+                label_visibility="collapsed")
         if st.button("Save that", key=f"b_{question.id}"):
-            picked = (None if choice in (None, "Leave it unknown")
-                      else question.options[labels.index(choice)])
-            timeline.answer(run, question.id, picked)
+            timeline.answer(run, question.id, _picked(question, choice, typed))
             st.rerun()
+
+
+def _picked(question, choice, typed: str):
+    """Turn what the cook clicked or typed into a reading they are making."""
+    if choice == "Something else" and typed.strip():
+        return timeline.read_answer(typed)
+    if choice in (None, "Leave it unknown", "Something else"):
+        return None
+    labels = _labels(question)
+    return question.options[labels.index(choice)]
+
+
+def _labels(question) -> list[str]:
+    guessing = question.field_path.endswith(".name")
+    return [f"{o.value or o.raw} {o.unit or ''}".strip()
+            + (" (a guess from the picture)" if guessing else "")
+            for o in question.options]
 
 
 # --- the result ------------------------------------------------------------

@@ -266,8 +266,20 @@ def decide(readings: list[Reading], *, allow_visual: bool = False) -> Decision:
             decision.raw_phrase = vague[0].amount.raw
             decision.evidence_ids = [r.id for r in vague]
             decision.note = "said, but not as a number"
-        else:
-            decision.status = "unknown"
+            return decision
+        maybe = _near_misses(ordered)
+        if maybe:
+            # Nothing here reads as a number, but something here reads
+            # almost exactly like one. The caption keeps the word it
+            # actually had; the cook is offered the reading beside the crop.
+            decision.status = "review"
+            decision.alternatives = maybe
+            decision.reasons = ["near_miss"]
+            decision.note = _why(["near_miss"])
+            return decision
+        decision.status = "unknown"
+        decision.unit = next((r.amount.unit for r in ordered
+                              if r.amount.unit), None)
         return decision
 
     # A model describing a picture is not a source for a measurement, however
@@ -340,6 +352,11 @@ def decide(readings: list[Reading], *, allow_visual: bool = False) -> Decision:
     chosen = _most_specific(group)
     _fill(decision, chosen)
     decision.status = "explicit"
+    if decision.unit is None and chosen.amount.kind == "count":
+        # "2 carrots" has no unit word, and the unit is not missing - it is
+        # a count of whole things. Leaving it blank reads as an unknown
+        # measure, which is a different and worse answer.
+        decision.unit = "count"
     decision.evidence_ids = [r.id for r in group]
     decision.value_evidence_ids = [
         r.id for r in group if Q.equivalent(r.amount, chosen.amount)
@@ -419,7 +436,43 @@ def _weigh_derived(decision: Decision, derived: list[Reading],
         decision.reasons.append("derived_disagreement")
 
 
+def _near_misses(readings: list[Reading]) -> list[Alternative]:
+    """Readings this might have been, if the reader mangled a number word.
+
+    Offered, never published, and labelled with the word that was actually
+    on screen, so the cook is choosing between a reading and a reading
+    rather than being handed a correction they cannot check.
+    """
+    import re as _re
+
+    out: list[Alternative] = []
+    seen: set[tuple] = set()
+    for reading in readings:
+        raw = reading.evidence.raw
+        for word, number in L.near_word_numbers(raw):
+            repaired = _re.sub(_re.escape(word), number, raw, flags=_re.I)
+            for amount in Q.scan(repaired):
+                if not amount.is_numeric or amount.flags:
+                    continue
+                key = (shown(amount), amount.unit)
+                if key in seen:
+                    continue
+                seen.add(key)
+                # The offered reading carries its unit, because the cook
+                # accepting it makes it their statement and a statement
+                # that says "half" without saying half of what is not one.
+                said = " ".join(x for x in [number, amount.unit] if x)
+                out.append(Alternative(
+                    source_id=reading.id,
+                    raw=f'{said} (the caption reads "{word}")',
+                    value=shown(amount), unit=amount.unit))
+                break
+    return out[:3]
+
+
 WHY = {
+    "near_miss": "a word here reads almost exactly like a number, and the "
+                 "reader may have mangled it",
     "number_unconfirmed": "only one frame ever read it that way",
     "unstable_numbers": "frames of this reading disagreed about the digits",
     "low_confidence": "the reader was unsure of the characters",

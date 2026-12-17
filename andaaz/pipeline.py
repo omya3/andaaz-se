@@ -278,7 +278,7 @@ def preview(video: Path, on_progress: Progress = _noop,
     _collect_crops(run, frames, workdir)
 
     run.result_kind, run.reason = timeline.classify_result(
-        run.events, run.evidence, run.duration_ms)
+        run.events, run.evidence, run.duration_ms, run.branches)
     run.coverage["events"] = len(run.events)
     run.coverage["published_quantities"] = run.published_quantities
     run.coverage["open_questions"] = len(run.questions)
