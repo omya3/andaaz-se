@@ -318,16 +318,45 @@ def _sanitised(run: Run) -> dict:
 
 caps = config.capabilities()
 
+BRANCH_FOR = {"ocr": "overlay", "speech": "speech", "vision": "vision"}
+LABELS = {"ffmpeg": "Read video files", "ocr": "Read text in the picture",
+          "speech": "Listen (AWS)", "vision": "Look at the food (AWS)"}
+
+
+def capability_line(name: str) -> tuple[str, str]:
+    """What this branch can do, preferring what it actually did.
+
+    A configured bucket is not a bucket you are allowed to write to, and a
+    model id in a file proves nothing about whether the account may call it.
+    Until something has been run, these say "set up" rather than a tick -
+    the tick is reserved for a branch that has actually worked here.
+    """
+    capability = caps[name]
+    run = st.session_state.get("run")
+    branch = BRANCH_FOR.get(name)
+    if run is not None and branch in run.branches:
+        state = run.branches[branch]
+        marks = {"ok": ("✓", ""), "empty": ("·", "ran, found nothing"),
+                 "skipped": ("—", state.reason),
+                 "unavailable": ("—", state.reason),
+                 "failed": ("✗", state.reason),
+                 "partial": ("·", state.reason)}
+        mark, note = marks.get(state.state, ("·", state.reason))
+        return mark, note
+    if not capability.available:
+        return "—", capability.reason
+    if name in ("speech", "vision"):
+        return "·", "set up, but not tried yet"
+    return "✓", capability.reason
+
+
 with st.sidebar:
     st.subheader("What this machine can do")
     for name in ("ffmpeg", "ocr", "speech", "vision"):
-        capability = caps[name]
-        label = {"ffmpeg": "Read video files", "ocr": "Read text in the picture",
-                 "speech": "Listen (AWS)", "vision": "Look at the food (AWS)"}[name]
-        mark = "✓" if capability.available else "—"
-        st.markdown(f"{mark} {label}")
-        if capability.reason:
-            st.caption(capability.reason)
+        mark, note = capability_line(name)
+        st.markdown(f"{mark} {LABELS[name]}")
+        if note:
+            st.caption(esc(note)[:150])
     st.divider()
     st.caption(
         "The first two need nothing but this laptop. A clip whose "

@@ -27,8 +27,10 @@ FILES = [
     ("andaaz/captions.py", "Tesseract over prepared frames, merged into cards"),
     ("andaaz/timeline.py", "Sections, stages, events, questions, projection"),
     ("andaaz/reconcile.py", "The decision layer, with no media in it"),
-    ("andaaz/transcribe.py", "S3 upload + Amazon Transcribe (not yet rewired)"),
-    ("andaaz/extract.py", "Amazon Bedrock text call (not yet rewired)"),
+    ("andaaz/vision.py", "Bedrock: frame windows, and what a model may claim"),
+    ("andaaz/validate.py", "The last gate; it can take a published field back"),
+    ("andaaz/transcribe.py", "S3 upload + Amazon Transcribe, and the parsing"),
+    ("andaaz/extract.py", "Older Bedrock text call, no longer in the pipeline"),
     ("andaaz/pipeline.py", "Branches that fail independently"),
     ("andaaz/fixtures/mock.py", "Canned data so UI work needs no AWS"),
     ("app.py", "Streamlit front end"),
@@ -41,6 +43,8 @@ FILES = [
     ("tests/test_timeline.py", "Assembly rules, on synthetic evidence"),
     ("tests/test_reconcile.py", "The six reconciliation cases"),
     ("tests/test_media.py", "Real files, including the silent pour pair"),
+    ("tests/test_vision.py", "The vision branch, with a stubbed client"),
+    ("tests/test_transcribe.py", "Transcript parsing, on recorded responses"),
 ]
 
 NEVER = {".env", "credentials", "secrets.toml"}
