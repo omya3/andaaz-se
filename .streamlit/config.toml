@@ -1,0 +1,10 @@
+# Pinned so the recorded demo looks the same on every machine.
+[theme]
+base = "light"
+primaryColor = "#b45309"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#faf9f7"
+textColor = "#1f2937"
+
+[browser]
+gatherUsageStats = false
