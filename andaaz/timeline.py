@@ -11,10 +11,13 @@ be worse. The rules below exist to refuse them.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Optional
 
+from . import decide as D
 from . import lexicon as L
 from . import quantities as Q
+from .attach import attach
 from .models import (
     Alternative, Claim, Evidence, Event, IngredientUse, Question, Recipe,
     Ingredient, Step, Checkpoint, Run,
@@ -94,99 +97,171 @@ def assign_stages(evidence: list[Evidence], parts: list[Section]) -> dict[str, i
     return stage_of
 
 
-def _candidates(competing: list[str], source_id: str) -> list[Alternative]:
-    """Distinct readable amounts among the competing reads, worst dropped.
+# Numbers that describe the step rather than an ingredient, and the role
+# each one plays in the schema.
+PARAM_ROLE = {
+    "duration": "stated_duration",
+    "setting": "setting",
+    "temperature": "stated_temperature",
+}
 
-    The cook is asked to choose between numbers, not between nine variations
-    of OCR noise, so the raw strings are parsed first and anything that
-    parses to a quantity nobody measures is left out of the choices.
+
+@dataclass
+class _Slot:
+    """One moment, with everything every reader said about it.
+
+    Nothing is decided while a slot is being filled. That is the whole
+    reason it exists: the old assembly settled each caption's amount as it
+    arrived, so a second reading of the same pour a second later could only
+    ever confirm the first or be ignored, and which one won depended on
+    which was decoded first. Collecting every reading before deciding is
+    what lets two sources disagree out loud.
     """
-    out: list[Alternative] = []
-    seen: set[tuple] = set()
-    for text in competing:
-        parsed = Q.parse(text)
-        if not parsed.is_numeric or "implausible_value" in parsed.flags:
-            continue
-        shown = "-".join(parsed.range) if parsed.range else parsed.value
-        key = (shown, parsed.unit)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(Alternative(source_id=source_id, raw=text.strip(),
-                               value=shown, unit=parsed.unit))
-    return out[:3]
+    kind: str                       # "addition" or "instruction"
+    stage: int
+    start_ms: Optional[int] = None
+    end_ms: Optional[int] = None
+    records: list[Evidence] = field(default_factory=list)
+    order: list[str] = field(default_factory=list)
+    readings: dict[str, list[D.Reading]] = field(default_factory=dict)
+    preparation: dict[str, str] = field(default_factory=dict)
+    params: dict[str, list[D.Reading]] = field(default_factory=dict)
 
+    def note_record(self, item: Evidence) -> None:
+        if all(r.id != item.id for r in self.records):
+            self.records.append(item)
+        when = item.end_ms or item.time_ms
+        if when is not None:
+            self.end_ms = max(self.end_ms or 0, when)
 
-def _amount_for(item: Evidence, competing: list[str]) -> Claim:
-    """What this record says about quantity, and how far we trust it.
-
-    The gate is corroboration across frames, not the reader's own confidence.
-    Tesseract was 97% sure the turmeric caption said "174 tsp". Confidence
-    describes how cleanly it recognised the shapes, and says nothing about
-    whether a quarter was lost in the process - so a number that only one
-    frame ever produced becomes a question instead of an amount.
-    """
-    parsed = Q.parse(item.raw)
-    claim = Claim(
-        kind=parsed.kind if parsed.kind != "count" else "quantity",
-        raw_phrase=parsed.raw,
-        evidence_ids=[item.id],
-        value_evidence_ids=[item.id],
-        unit_evidence_ids=[item.id] if parsed.unit else [],
-        role="ingredient_use",
-    )
-    if parsed.status == "vague":
-        claim.status = "vague"
-        claim.note = "said, but not as a number"
-        return claim
-    if not parsed.is_numeric:
-        claim.status = "unknown"
-        return claim
-
-    unconfirmed = item.source == "overlay" and item.numeric_support < 2
-    if parsed.flags or unconfirmed:
-        claim.status = "review"
-        claim.alternatives = _candidates(competing, item.id) or [
-            Alternative(source_id=item.id, raw=parsed.raw,
-                        value=parsed.value, unit=parsed.unit)
-        ]
-        reasons = []
-        if "implausible_value" in parsed.flags:
-            reasons.append("the number read back as an amount nobody measures")
-        if unconfirmed:
-            reasons.append("only one frame ever read it that way")
-        claim.note = "; ".join(reasons) or "the reading was not clear enough"
-        return claim
-
-    claim.status = "explicit"
-    claim.value = parsed.value
-    claim.unit = parsed.unit
-    claim.range = parsed.range
-    # Other frames read different digits. The number stands because several
-    # frames agreed on it, but the disagreement is kept where it can be seen.
-    if "unstable_numbers" in item.quality_flags:
-        others = _candidates(competing, item.id)
-        shown = "-".join(parsed.range) if parsed.range else parsed.value
-        claim.alternatives = [a for a in others
-                              if (a.value, a.unit) != (shown, parsed.unit)]
-        if claim.alternatives:
-            claim.note = (f"{item.numeric_support} frames read it this way; "
-                          f"others disagreed")
-    return claim
-
-
-def _use_from(item: Evidence, competing: list[str]) -> IngredientUse | None:
-    names = L.find_ingredients(item.raw)
-    if not names:
+    def key_for(self, name: str) -> Optional[str]:
+        for held in self.order:
+            if L.same_subject(held, name):
+                return held
         return None
-    name = names[0][0]
-    return IngredientUse(
-        name=name,
-        amount=_amount_for(item, competing),
-        identity_status="stated",
-        name_evidence_ids=[item.id],
-        preparation=", ".join(L.preparation_words(item.raw)),
-    )
+
+    def note_mention(self, name: str, reading: Optional[D.Reading],
+                     preparation: str) -> None:
+        key = self.key_for(name)
+        if key is None:
+            self.order.append(name)
+            self.readings[name] = []
+            key = name
+        else:
+            # OCR drops a word off a compound name more often than it
+            # invents one, so "DAL" seen beside "TOOR DAL" is the same dal.
+            fuller = L.more_specific(key, name)
+            if fuller != key:
+                self.order[self.order.index(key)] = fuller
+                self.readings[fuller] = self.readings.pop(key)
+                if key in self.preparation:
+                    self.preparation[fuller] = self.preparation.pop(key)
+                key = fuller
+        if reading is not None:
+            self.readings[key].append(reading)
+        if preparation and not self.preparation.get(key):
+            self.preparation[key] = preparation
+
+
+# Roles that describe something happening to food. A timer on the counter,
+# a watermark and a line the cook negated ("don't add sugar") are all real
+# text that no step may be built from.
+ASSEMBLED_ROLES = {"ingredient", "ingredient_mention", "action", "state",
+                   "setting", ""}
+
+
+def _gather(ordered: list[Evidence], stage_of: dict[str, int],
+            competing: dict[str, list[str]]) -> tuple[list[_Slot], list[str]]:
+    """Sort every stated observation into the moment it belongs to."""
+    slots: list[_Slot] = []
+    excluded: list[str] = []
+    for item in ordered:
+        if item.source == "visual":
+            continue            # the camera gets its own pass, lower down
+        if stage_of.get(item.id, 0) == 0:
+            continue            # preview text is a trailer, not a step
+        if item.role not in ASSEMBLED_ROLES:
+            excluded.append(item.id)
+            continue
+        if "negated" in item.quality_flags:
+            # "Don't add sugar" names sugar and adds none. The line stays in
+            # evidence; what it must not become is an ingredient.
+            excluded.append(item.id)
+            continue
+        if D.is_incidental(item.raw):
+            # A sponsor card's package weight is real text, read correctly,
+            # about something other than this dish.
+            excluded.append(item.id)
+            continue
+        stage = stage_of[item.id]
+        mentions, leftover = attach(item.raw)
+        reads = competing.get(item.id, [])
+        slot = (_addition_slot(slots, mentions, item, stage) if mentions
+                else _instruction_slot(slots, item, stage))
+        slot.note_record(item)
+        for mention in mentions:
+            reading = None
+            if mention.amount is not None:
+                reading = D.Reading(evidence=item, amount=mention.amount,
+                                    subject=mention.name,
+                                    preparation=mention.preparation,
+                                    competing=reads)
+            slot.note_mention(mention.name, reading, mention.preparation)
+        for amount in leftover:
+            if amount.kind not in PARAM_ROLE:
+                # A number with no ingredient and no unit of time is not an
+                # amount of anything, and guessing what it measures is how
+                # a package weight becomes an ingredient.
+                continue
+            slot.params.setdefault(amount.kind, []).append(
+                D.Reading(evidence=item, amount=amount, subject=amount.kind,
+                          competing=reads))
+    return slots, excluded
+
+
+def _new_slot(slots: list[_Slot], kind: str, item: Evidence,
+              stage: int) -> _Slot:
+    slot = _Slot(kind=kind, stage=stage,
+                 start_ms=item.start_ms if item.start_ms is not None
+                 else item.time_ms)
+    slots.append(slot)
+    return slot
+
+
+def _addition_slot(slots: list[_Slot], mentions, item: Evidence,
+                   stage: int) -> _Slot:
+    """The moment this addition belongs to: an open one, or a new one."""
+    when = item.start_ms if item.start_ms is not None else (item.time_ms or 0)
+    for slot in reversed(slots):
+        if slot.kind != "addition" or slot.stage != stage:
+            continue
+        if not any(slot.key_for(m.name) for m in mentions):
+            continue
+        if abs(when - (slot.start_ms or 0)) <= SAME_ADDITION_MS:
+            return slot
+        # Same ingredient, same stage, but minutes apart: a second addition,
+        # and it keeps its own step.
+        break
+    return _new_slot(slots, "addition", item, stage)
+
+
+def _instruction_slot(slots: list[_Slot], item: Evidence, stage: int) -> _Slot:
+    """One instruction card, however many readers found it."""
+    from difflib import SequenceMatcher
+
+    when = item.start_ms if item.start_ms is not None else (item.time_ms or 0)
+    for slot in reversed(slots):
+        if slot.kind != "instruction":
+            continue
+        if slot.stage not in (stage, stage - 1):
+            continue
+        if abs(when - (slot.start_ms or 0)) > SAME_ADDITION_MS:
+            continue
+        left = L.fold_punctuation(slot.records[0].raw).lower()
+        right = L.fold_punctuation(item.raw).lower()
+        if SequenceMatcher(None, left, right).ratio() >= 0.7:
+            return slot
+    return _new_slot(slots, "instruction", item, stage)
 
 
 def build_events(evidence: list[Evidence],
@@ -195,86 +270,141 @@ def build_events(evidence: list[Evidence],
     competing = competing or {}
     parts = sections(evidence)
     stage_of = assign_stages(evidence, parts)
-    ordered = sorted(evidence, key=lambda e: e.time_ms or 0)
+    ordered = sorted(evidence, key=lambda e: (e.time_ms or 0, e.id))
+    slots, _excluded = _gather(ordered, stage_of, competing)
 
     events: list[Event] = []
-    for item in ordered:
-        stage = stage_of.get(item.id, 0)
-        if stage == 0:
-            # Preview text. It can name an ingredient and still not be an
-            # instruction - "Homemade Masala Powder" over a shot of the
-            # finished dish is a trailer for another video.
-            continue
-
-        if item.role in ("ingredient", "ingredient_mention"):
-            # A caption that names an ingredient but whose amount we could not
-            # read is still an addition. Dropping it would delete a step; the
-            # honest result is the step with an empty quantity.
-            use = _use_from(item, competing.get(item.id, []))
-            if use is None:
-                continue
-            existing = _same_addition(events, use.name, item, stage)
-            if existing is not None:
-                existing.evidence_ids.append(item.id)
-                existing.end_ms = max(existing.end_ms or 0, item.end_ms or 0)
-                for held in existing.uses:
-                    if L.same_subject(held.name, use.name):
-                        # Keep the fuller name, and the amount that is
-                        # actually settled rather than whichever came first.
-                        held.name = L.more_specific(held.name, use.name)
-                        if held.amount.status not in ("explicit", "confirmed") \
-                                and use.amount.status in ("explicit", "confirmed"):
-                            held.amount = use.amount
-                        held.preparation = held.preparation or use.preparation
-                        break
-                existing.action = f"add {existing.uses[0].name}"
-                continue
-            event = Event(
-                id=f"e{len(events) + 1}",
-                action=f"add {use.name}",
-                stage=f"stage {stage}",
-                start_ms=item.start_ms,
-                end_ms=item.end_ms,
-                evidence_ids=[item.id],
-                uses=[use],
+    for index, slot in enumerate(slots, start=1):
+        event = Event(
+            id=f"e{index}",
+            action="",
+            quote=_longest(slot.records),
+            stage=f"stage {slot.stage}",
+            start_ms=slot.start_ms,
+            end_ms=slot.end_ms,
+            evidence_ids=[r.id for r in slot.records],
+        )
+        for name in slot.order:
+            decision = D.decide(slot.readings.get(name, []))
+            use = IngredientUse(
+                name=name,
+                amount=decision.to_claim(kind=_claim_kind(decision),
+                                         role="ingredient_use"),
+                identity_status="stated",
+                name_evidence_ids=_who_named(slot.records, name),
+                preparation=slot.preparation.get(name, ""),
+                event_id=event.id,
             )
-            use.event_id = event.id
-            events.append(event)
-
-        elif item.role in ("action", "state", "setting"):
-            repeat = _same_moment(events, item, stage)
-            if repeat is not None:
-                # Two frames of one caption card, or two readers of it. One
-                # instruction, cited twice.
-                repeat.evidence_ids.append(item.id)
-                repeat.end_ms = max(repeat.end_ms or 0, item.end_ms or 0)
+            event.uses.append(use)
+        for kind in ("setting", "temperature", "duration"):
+            if kind not in slot.params:
                 continue
-            claim = None
-            if item.role == "setting":
-                parsed = Q.parse(item.raw)
-                if parsed.is_numeric:
-                    claim = Claim(
-                        kind="setting", raw_phrase=parsed.raw, value=parsed.value,
-                        unit=parsed.unit, status="explicit", role="setting",
-                        evidence_ids=[item.id],
-                        note="a count, not a duration - it is never minutes",
-                    )
-            events.append(Event(
-                id=f"e{len(events) + 1}",
-                action=item.raw.strip(),
-                stage=f"stage {stage}",
-                start_ms=item.start_ms,
-                end_ms=item.end_ms,
-                evidence_ids=[item.id],
-                parameters=[claim] if claim else [],
-                order_flags=["needs_view"] if item.role in ("action", "state") else [],
-            ))
+            decision = D.decide(slot.params[kind])
+            claim = decision.to_claim(kind=kind, role=PARAM_ROLE[kind])
+            if kind == "setting" and not claim.note:
+                claim.note = "a count, not a duration - it is never minutes"
+            event.parameters.append(claim)
+        if not event.uses and _is_instruction(slot):
+            event.order_flags = ["needs_view"]
+        event.action = instruction_for(event)
+        events.append(event)
 
     _add_visible_actions(events, ordered, stage_of)
     return sorted(events, key=lambda e: (e.start_ms or 0, e.id))
 
 
-# Words that mean something went into the pan, as opposed to being done to it.
+def _claim_kind(decision: D.Decision) -> str:
+    return "quantity"
+
+
+def _longest(records: list[Evidence]) -> str:
+    """The fullest reading of this card, kept as a quotation and nothing more."""
+    return max((r.raw for r in records), key=len, default="").strip()
+
+
+def _who_named(records: list[Evidence], name: str) -> list[str]:
+    found = [r.id for r in records
+             if any(n == name for n, _s, _e in L.find_ingredients(r.raw))]
+    return found or [r.id for r in records][:1]
+
+
+def _is_instruction(slot: _Slot) -> bool:
+    text = slot.records[0].raw if slot.records else ""
+    return bool(L.has_any_verb(text, L.ACTION_WORDS)
+                or L.has_any_word(text, L.STATE_WORDS))
+
+
+# --- writing the step down -------------------------------------------------
+
+def instruction_for(event: Event) -> str:
+    """The sentence a reader sees, assembled from fields that have evidence.
+
+    Nothing a model wrote reaches this string, and neither does a number we
+    declined to publish. An on-screen card whose count we could not read
+    keeps its words and loses its digits, because a step that says "whistle"
+    is useful and a step that says "4 whistles" when nobody could read the 4
+    is the one failure this project cannot live with.
+    """
+    if event.uses:
+        return _phrase(event)
+    allowed, superseded = _settled(event)
+    base = _safe_text(event.quote, allowed, superseded)
+    extras = []
+    for parameter in event.parameters:
+        if not parameter.is_published:
+            continue
+        rendered = _rendered(parameter)
+        if re.search(rf"(?<!\d){re.escape(rendered.split()[0])}(?!\d)", base):
+            continue
+        extras.append(rendered)
+    if extras:
+        base = f"{base} ({', '.join(extras)})".strip()
+    return base or "step"
+
+
+def _settled(event: Event) -> tuple[set[str], set[str]]:
+    """Numbers this event may show, and units whose number is now settled."""
+    allowed: set[str] = set()
+    superseded: set[str] = set()
+    for claim in list(event.parameters) + [u.amount for u in event.uses]:
+        if not claim.is_published:
+            continue
+        allowed.add("-".join(claim.range) if claim.range else claim.value)
+        if claim.unit:
+            superseded.add(claim.unit)
+    return allowed, superseded
+
+
+def _rendered(claim: Claim) -> str:
+    value = "-".join(claim.range) if claim.range else claim.value
+    unit = claim.unit if claim.unit not in (None, "count") else ""
+    return " ".join(x for x in [value, unit] if x)
+
+
+def _safe_text(raw: str, allowed: set[str], superseded: set[str]) -> str:
+    """The card's own words, with every number we did not publish removed.
+
+    A number is dropped silently when the field it belonged to has since been
+    settled - the settled value is shown instead, and leaving the old one
+    beside it would just be two answers. Otherwise it leaves a dash, so the
+    reader can see that something was there and that we could not read it.
+    """
+    text = L.normalise(raw)
+    out: list[str] = []
+    cursor = 0
+    for amount in Q.scan(text):
+        start, end = amount.span
+        if start < cursor:
+            continue
+        if D.shown(amount) in allowed:
+            continue
+        out.append(text[cursor:start])
+        out.append("" if amount.unit in superseded else "\u2014")
+        cursor = end
+    out.append(text[cursor:])
+    return re.sub(r"\s+", " ", "".join(out)).strip(" .,-")
+
+
 ADDING = ["add", "adding", "pour", "pouring", "sprinkle", "sprinkling",
           "drop", "dropping", "put", "putting", "tip", "tipping"]
 
@@ -469,41 +599,112 @@ def best_view_time(event: Event, evidence: list[Evidence]) -> Optional[int]:
     return min(nearby, key=lambda e: abs(e.time_ms - middle)).time_ms
 
 
+def _stamp(when: Optional[int]) -> str:
+    when = when or 0
+    return f"{when // 60000}:{(when // 1000) % 60:02d}"
+
+
+def _field_id(field_path: str) -> str:
+    """A question's id follows its field, not the order it was found in.
+
+    A rerun that finds one more caption must not renumber every question, or
+    the answers the cook already gave would land on the wrong fields.
+    """
+    return "q-" + re.sub(r"[^a-z0-9]+", "-", field_path.lower()).strip("-")
+
+
 def questions_for(events: list[Event], evidence: list[Evidence],
-                  limit: int = 3) -> list[Question]:
+                  limit: Optional[int] = None) -> list[Question]:
     """Turn what we could not settle into things worth asking.
 
-    Ordered by how much the answer changes: a disputed quantity on an
-    ingredient matters more than a disputed one on a note.
+    Everything unsettled is returned, ordered by how much the answer changes:
+    not knowing what went into the pan beats not knowing how much of it, and
+    both beat a cooker setting. The caller decides how many to show at once;
+    nothing is dropped here, because a question that is never asked is a gap
+    nobody can close.
     """
     by_id = {item.id: item for item in evidence}
     found: list[tuple[int, Question]] = []
+
+    def when_of(ids: list[str]) -> Optional[int]:
+        for source_id in ids:
+            record = by_id.get(source_id)
+            if record is not None and record.time_ms is not None:
+                return record.time_ms
+        return None
+
     for event in events:
         for use in event.uses:
             if use.identity_status == "unknown":
-                found.append(_what_went_in(event, use, by_id, len(found)))
+                found.append(_what_went_in(event, use, by_id))
                 continue
-            if use.amount.status != "review":
+            if use.amount.status not in ("review", "conflict"):
                 continue
             sources = use.amount.evidence_ids
-            when = by_id[sources[0]].time_ms if sources and sources[0] in by_id else None
-            stamp = f"{(when or 0) // 60000}:{((when or 0) // 1000) % 60:02d}"
+            path = f"{event.id}.uses.{use.name}.amount"
             found.append((
-                len(use.amount.alternatives),
+                50 + len(use.amount.alternatives),
                 Question(
-                    id=f"q{len(found) + 1}",
-                    field_path=f"{event.id}.uses.{use.name}.amount",
-                    prompt=f"At {stamp}, how much {use.name}?",
+                    id=_field_id(path), field_path=path,
+                    prompt=f"At {_stamp(when_of(sources))}, how much {use.name}?",
                     options=use.amount.alternatives,
-                    source_ids=sources,
+                    source_ids=sources, why=use.amount.note,
                 ),
             ))
-    found.sort(key=lambda pair: -pair[0])
-    return [question for _weight, question in found[:limit]]
+        for parameter in event.parameters:
+            if parameter.status not in ("review", "conflict"):
+                continue
+            sources = parameter.evidence_ids
+            path = f"{event.id}.parameters.{parameter.kind}"
+            found.append((
+                20 + len(parameter.alternatives),
+                Question(
+                    id=_field_id(path), field_path=path,
+                    prompt=f"At {_stamp(when_of(sources))}, "
+                           f"{_ask_about(parameter)}",
+                    options=parameter.alternatives,
+                    source_ids=sources, why=parameter.note,
+                ),
+            ))
+
+    found.sort(key=lambda pair: (-pair[0], pair[1].id))
+    questions = [question for _weight, question in found]
+    return questions[:limit] if limit else questions
 
 
-def _what_went_in(event: Event, use: IngredientUse, by_id: dict,
-                  made: int) -> tuple[int, Question]:
+def carry_answers(previous: list[Question],
+                  fresh: list[Question]) -> list[Question]:
+    """Keep what the cook already told us when the questions are rebuilt.
+
+    Question ids follow their field, so a rerun that reads one more caption
+    does not renumber the rest and the answers stay on the fields they were
+    given for.
+    """
+    answered = {q.id: q for q in previous if q.response is not None}
+    out = []
+    for question in fresh:
+        held = answered.pop(question.id, None)
+        if held is not None:
+            question.response = held.response
+            question.history = list(held.history)
+        out.append(question)
+    # An answered question whose field no longer exists still happened.
+    return out + list(answered.values())
+
+
+def _ask_about(parameter: Claim) -> str:
+    """The question a setting actually raises, in the cook's terms."""
+    if parameter.unit == "whistle":
+        return "how many whistles?"
+    if parameter.kind == "duration":
+        return "how long?"
+    if parameter.kind == "temperature":
+        return "what temperature?"
+    return "what setting was this?"
+
+
+def _what_went_in(event: Event, use: IngredientUse,
+                  by_id: dict) -> tuple[int, Question]:
     """Ask what the camera saw going in, offering the guess as a guess.
 
     The model's reading is worth putting in front of the cook - it is often
@@ -513,24 +714,21 @@ def _what_went_in(event: Event, use: IngredientUse, by_id: dict,
     sources = use.name_evidence_ids
     record = by_id.get(sources[0]) if sources else None
     when = record.time_ms if record else event.start_ms
-    stamp = f"{(when or 0) // 60000}:{((when or 0) // 1000) % 60:02d}"
     guesses: list[Alternative] = []
     if record is not None:
         for name, _start, _end in L.find_ingredients(record.raw):
             if any(option.value == name for option in guesses):
                 continue
-            guesses.append(Alternative(source_id=record.id, raw=name,
-                                       value=name))
+            guesses.append(Alternative(source_id=record.id, raw=name, value=name))
+    path = f"{event.id}.uses.{use.name}.name"
     return (
         # Ranked above a disputed number: not knowing what went in matters
         # more than not knowing how much of it.
         99,
         Question(
-            id=f"q{made + 1}",
-            field_path=f"{event.id}.uses.{use.name}.name",
-            prompt=f"At {stamp}, what went into the pan?",
-            options=guesses[:3],
-            source_ids=sources,
+            id=_field_id(path), field_path=path,
+            prompt=f"At {_stamp(when)}, what went into the pan?",
+            options=guesses[:3], source_ids=sources,
         ),
     )
 
@@ -648,14 +846,16 @@ def _phrase(event: Event) -> str:
     for use in event.uses:
         amount = use.amount
         if amount.status in ("explicit", "confirmed"):
-            shown = "-".join(amount.range) if amount.range else amount.value
-            unit = amount.unit if amount.unit not in (None, "count") else ""
-            parts.append(" ".join(x for x in [shown, unit, use.name] if x))
+            parts.append(" ".join(x for x in [_rendered(amount), use.name] if x))
         elif amount.status == "vague":
             parts.append(f"{amount.raw_phrase} {use.name}")
+        elif amount.status == "conflict":
+            parts.append(f"{use.name} (two readings disagree)")
         else:
             parts.append(f"{use.name} (amount not settled)")
-    return "Add " + ", ".join(parts)
+    said = "Add " + ", ".join(parts)
+    settings = [_rendered(p) for p in event.parameters if p.is_published]
+    return f"{said}, {', '.join(settings)}" if settings else said
 
 
 def answer(run: Run, question_id: str, choice: Optional[Alternative],
@@ -667,6 +867,10 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
     they rejected stay as alternatives, and the edit history keeps every
     answer they have given, so a second thought is visible as a second
     thought rather than replacing the first silently.
+
+    Every surface is rebuilt from the changed field afterwards - the step
+    text, the recipe view and the download all read from the same claim, so
+    there is nowhere for a stale number to survive.
     """
     question = next((q for q in run.questions if q.id == question_id), None)
     if question is None:
@@ -691,24 +895,45 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
                     use.identity_status = "stated"
                     use.name_evidence_ids = list(dict.fromkeys(
                         use.name_evidence_ids + [user_id]))
-                    event.action = f"add {use.name}"
+                event.action = instruction_for(event)
                 return True
-            if f"{event.id}.uses.{use.name}.amount" != question.field_path:
+            if f"{event.id}.uses.{use.name}.amount" == question.field_path:
+                _settle(use.amount, choice, user_id, note)
+                event.action = instruction_for(event)
+                return True
+        for parameter in event.parameters:
+            if f"{event.id}.parameters.{parameter.kind}" != question.field_path:
                 continue
-            claim = use.amount
-            if choice is None:
-                claim.status = "unknown"
-                claim.note = "you left this one open"
-            else:
-                claim.status = "confirmed"
-                claim.value = choice.value
-                claim.unit = choice.unit
-                claim.note = "you confirmed this reading"
-            claim.evidence_ids = list(dict.fromkeys(claim.evidence_ids + [user_id]))
-            if note:
-                claim.note += f" - {note}"
+            _settle(parameter, choice, user_id, note)
+            event.action = instruction_for(event)
             return True
     return False
+
+
+def _settle(claim: Claim, choice: Optional[Alternative], user_id: str,
+            note: str) -> None:
+    """Write the cook's answer into one field, keeping what it replaced."""
+    if choice is None:
+        claim.status = "unknown"
+        claim.value = claim.range = None
+        claim.note = "you left this one open"
+    else:
+        claim.status = "confirmed"
+        value = choice.value or ""
+        if "-" in value and not value.startswith("-"):
+            claim.range = value.split("-", 1)
+            claim.value = None
+        else:
+            claim.value = value or None
+            claim.range = None
+        claim.unit = choice.unit
+        claim.raw_phrase = choice.raw
+        claim.note = "you confirmed this reading"
+    claim.evidence_ids = list(dict.fromkeys(claim.evidence_ids + [user_id]))
+    claim.value_evidence_ids = [user_id]
+    claim.unit_evidence_ids = [user_id] if claim.unit else []
+    if note:
+        claim.note += f" - {note}"
 
 
 def _anchor_of(run: Run, question: Question) -> Optional[int]:

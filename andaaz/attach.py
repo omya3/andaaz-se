@@ -49,7 +49,7 @@ def attach(text: str) -> tuple[list[Mention], list[Q.Amount]]:
     mentions: list[Mention] = []
     claimed: set[int] = set()
     for name, start, end in ingredients:
-        chosen = _nearest(attachable, claimed, start, end)
+        chosen = _nearest(attachable, claimed, start, end, ingredients)
         amount: Optional[Q.Amount] = None
         if chosen is not None:
             claimed.add(chosen)
@@ -72,8 +72,15 @@ def attach(text: str) -> tuple[list[Mention], list[Q.Amount]]:
     return mentions, leftover + unattached
 
 
+# How far an amount may sit after its noun and still belong to it. Label
+# style - "OIL - 1 tsp" - needs a few characters; more than this and we are
+# reaching across the sentence for a number that belongs to something else.
+LABEL_GAP = 12
+
+
 def _nearest(amounts: list[Q.Amount], claimed: set[int],
-             start: int, end: int) -> Optional[int]:
+             start: int, end: int,
+             ingredients: list[tuple[str, int, int]] = ()) -> Optional[int]:
     """Pick the amount this ingredient is carrying.
 
     A quantity before the noun wins over one after it, however close the one
@@ -90,10 +97,29 @@ def _nearest(amounts: list[Q.Amount], claimed: set[int],
     if before:
         return min(before)[1]
     after = [(a.full_span[0] - end, i) for i, a in enumerate(amounts)
-             if i not in claimed and a.full_span[0] >= end]
+             if i not in claimed and a.full_span[0] >= end
+             and a.full_span[0] - end <= LABEL_GAP
+             and not _belongs_to_the_next_noun(a, start, ingredients)]
     if after:
         return min(after)[1]
     return None
+
+
+def _belongs_to_the_next_noun(amount: Q.Amount, mine: int,
+                              ingredients: list[tuple[str, int, int]]) -> bool:
+    """Is this number already standing in front of someone else's noun?
+
+    "add onion and 2 tomatoes" has nothing in front of the onion, and the 2
+    is not going spare - it is the tomatoes'. Quantity-then-noun beats
+    noun-then-quantity, so the onion is left with no amount, which is the
+    correct answer.
+    """
+    for _name, start, _end in ingredients:
+        if start == mine:
+            continue
+        if 0 <= start - amount.full_span[1] <= 3:
+            return True
+    return False
 
 
 def _gap(span: tuple[int, int], start: int, end: int) -> float:

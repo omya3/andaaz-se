@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from . import decide as D
 from . import quantities as Q
 from .models import Run
 
@@ -33,21 +34,14 @@ class Problem:
 
 
 def supported_by(raw: str, claim) -> bool:
-    """Does this source text actually carry this number?
+    """Does this source text actually carry this number, with this unit?
 
-    Compared as values, not as strings: a caption reading "half cup" does
-    support a published 1/2 cup, because that is a rendering of what it says
-    rather than an addition to it. A caption reading "1 tsp" does not support
-    2 tsp however the characters line up.
+    Delegated to the decision layer so there is one answer to this question
+    in the codebase. "The OCR text contains a 1" and "this source supports
+    1 tbsp" are different claims, and the gap between them is where a
+    published tablespoon of oil came from a caption that said teaspoon.
     """
-    wanted = [claim.value] if claim.value else list(claim.range or [])
-    if not wanted:
-        return True
-    found: list[str] = []
-    for amount in Q.scan(raw):
-        found.extend([amount.value] if amount.value else list(amount.range or []))
-    as_numbers = {Q.parse(n).value_num for n in found if n}
-    return all(Q.parse(w).value_num in as_numbers for w in wanted)
+    return D.supports(raw, claim.value, claim.unit, claim.range)
 
 
 def check(run: Run, apply_fixes: bool = True) -> list[Problem]:
@@ -120,6 +114,28 @@ def _check_claim(run: Run, event, subject: str, claim,
                 _take_back(claim, "nobody stated this; it was only seen")
             return problems
 
+        # The same corroboration rule the assembly used, applied again to
+        # whatever actually reached the end. A field that arrived here
+        # published on a single shaky frame did not come through decide(),
+        # and this is where that is caught rather than shipped.
+        firm = [c for c in cited if c and not D.Reading(
+            evidence=c, amount=_as_amount(claim)).shaky]
+        if not firm:
+            problems.append(Problem(
+                "degrade", f"{event.id}.{subject}",
+                "every source for this reading was too shaky to publish from"))
+            if apply_fixes:
+                _take_back(claim, "no source read this clearly enough")
+            return problems
+
+        if all(c and c.is_derived for c in cited):
+            problems.append(Problem(
+                "degrade", f"{event.id}.{subject}",
+                "the only sources are generated from something we never heard"))
+            if apply_fixes:
+                _take_back(claim, "only a generated caption carried this")
+            return problems
+
         if not any(c and supported_by(c.raw, claim) for c in cited):
             shown = "-".join(claim.range) if claim.range else claim.value
             problems.append(Problem(
@@ -129,6 +145,12 @@ def _check_claim(run: Run, event, subject: str, claim,
             if apply_fixes:
                 _take_back(claim, "no source we kept contains this number")
     return problems
+
+
+def _as_amount(claim) -> Q.Amount:
+    """The claim as the decision layer sees it, for re-checking only."""
+    return Q.Amount(raw=claim.raw_phrase or "", value=claim.value,
+                    unit=claim.unit, range=claim.range, status=claim.status)
 
 
 def _take_back(claim, reason: str) -> None:

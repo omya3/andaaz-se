@@ -84,6 +84,11 @@ UNIT_ALIASES: dict[str, list[str]] = {
     "sec": ["seconds", "second", "secs", "sec", "सेकंड"],
     "inch": ["inches", "inch"],
     "count": ["pieces", "piece", "nos", "pcs", "no."],
+    # Oven settings. Never converted between scales: 180C and 350F are
+    # the same oven and not the same statement, and only one was made.
+    "C": ["degrees celsius", "degree celsius", "celsius", "\u00b0c", "c"],
+    "F": ["degrees fahrenheit", "degree fahrenheit", "fahrenheit",
+          "\u00b0f", "f"],
 }
 
 # Units whose size nobody stated. Keep them; never convert them.
@@ -94,6 +99,7 @@ PLAUSIBLE_MAX: dict[str, float] = {
     "tsp": 24, "tbsp": 24, "spoon": 24, "cup": 20, "katori": 10, "glass": 10,
     "kg": 20, "g": 5000, "l": 20, "ml": 5000,
     "whistle": 15, "min": 300, "sec": 600, "inch": 24, "count": 200,
+    "C": 300, "F": 600,
 }
 
 # --- vagueness -------------------------------------------------------------
@@ -145,7 +151,8 @@ INCIDENTAL_MARKERS = [
 ACTION_WORDS = [
     "mix", "stir", "whisk", "saute", "sauté", "fry", "roast", "boil", "simmer",
     "add", "pour", "grind", "blend", "knead", "chop", "cut", "peel", "soak",
-    "temper", "garnish", "serve", "cook", "heat", "switch off", "flame off",
+    "temper", "garnish", "serve", "cook", "heat", "bake", "steam", "rest",
+    "switch off", "flame off",
     "turn off", "close the lid", "open the lid", "mash", "strain",
 ]
 
@@ -154,7 +161,8 @@ STATE_WORDS = [
     "tender", "crisp", "done", "ready", "set aside", "well cooked",
 ]
 
-SETTING_WORDS = ["whistle", "flame", "heat", "pressure", "lid", "medium", "low", "high"]
+SETTING_WORDS = ["whistle", "flame", "heat", "pressure", "lid", "medium",
+                 "low", "high", "oven", "preheat", "degrees"]
 
 PREP_WORDS = [
     "chopped", "cubed", "sliced", "diced", "grated", "minced", "rinsed",

@@ -14,6 +14,7 @@ def overlay(id_, ms, text, role, support=4, numeric_support=4, flags=()):
         id=id_, source="overlay", raw=text, lineage_id=f"card{id_}",
         start_ms=ms, end_ms=ms + 2000, anchor_ms=ms, role=role,
         support=support, numeric_support=numeric_support,
+        frame_ids=[f"{id_}f{n}" for n in range(support)],
         quality_flags=list(flags), reader="tesseract-local",
     )
 

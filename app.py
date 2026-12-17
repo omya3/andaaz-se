@@ -155,6 +155,40 @@ def question_time(run: Run, question) -> int:
     return 0
 
 
+# How many open questions sit on the page before the rest go behind a fold.
+# None are dropped: a question nobody is shown is a gap nobody can close.
+SHOW_AT_ONCE = 3
+
+
+def tally(run: Run) -> str:
+    """What the numbers in this run are actually doing, counted.
+
+    "14 of 18 quantities have a source" told a reader nothing about the four,
+    and nothing at all about a setting that was never examined. Each state is
+    counted separately because they mean different things to someone about to
+    cook from this.
+    """
+    supported = disputed = unresolved = unexamined = 0
+    for event in run.events:
+        for claim in [u.amount for u in event.uses] + list(event.parameters):
+            if claim.status in ("explicit", "confirmed"):
+                supported += 1
+            elif claim.status == "conflict":
+                disputed += 1
+            elif claim.status in ("review", "vague"):
+                unresolved += 1
+            else:
+                unexamined += 1
+    parts = [f"{supported} supported"]
+    if disputed:
+        parts.append(f"{disputed} disputed")
+    if unresolved:
+        parts.append(f"{unresolved} read but not settled")
+    if unexamined:
+        parts.append(f"{unexamined} nobody stated")
+    return " · ".join(parts) + "."
+
+
 def ask(run: Run) -> None:
     unanswered = [q for q in run.questions if q.response is None]
     answered = [q for q in run.questions if q.response is not None]
@@ -166,8 +200,13 @@ def ask(run: Run) -> None:
             "Each one shows the picture it came from, so you can settle it "
             "yourself rather than take our word for it."
         )
-        for question in unanswered:
+        for question in unanswered[:SHOW_AT_ONCE]:
             _one_question(run, question)
+        rest = unanswered[SHOW_AT_ONCE:]
+        if rest:
+            with st.expander(f"{len(rest)} more worth checking"):
+                for question in rest:
+                    _one_question(run, question)
 
     if answered:
         with st.expander(f"{len(answered)} you have already answered"):
@@ -203,7 +242,8 @@ def _one_question(run: Run, question) -> None:
         else:
             st.caption("We could not save the picture this came from.")
 
-        for reason in why_unsure(run, question):
+        for reason in why_unsure(run, question) or ([question.why]
+                                                     if question.why else []):
             st.markdown(f'<span class="why">&#9888;&#65038; {esc(reason)}'
                         f"</span>", unsafe_allow_html=True)
 
@@ -251,13 +291,7 @@ def render(run: Run) -> None:
 
     ask(run)
 
-    settled = sum(1 for e in run.events for u in e.uses
-                  if u.amount.status in ("explicit", "confirmed"))
-    total = sum(len(e.uses) for e in run.events)
-    st.caption(
-        f"{settled} of {total} quantities have a source. "
-        f"The rest are blank because nothing we could read said what they were."
-    )
+    st.caption(tally(run))
 
     st.subheader("Ingredients")
     for stage in dict.fromkeys(e.stage for e in run.events if e.uses):
@@ -298,11 +332,28 @@ def render(run: Run) -> None:
                         'It is here because the camera showed it.</span>',
                         unsafe_allow_html=True)
         for parameter in event.parameters:
+            if parameter.is_published:
+                st.markdown(
+                    f'<div class="cue">The video says <b>'
+                    f'{esc(amount_text(parameter))}</b>. '
+                    f'{esc(parameter.note)}</div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                # Printing the reading here would put the number we refused
+                # to publish on screen, in the one place that reads as the
+                # video's own words.
+                st.markdown(
+                    f'<div class="cue">A {esc(parameter.unit or parameter.kind)}'
+                    f' setting was on screen here and we could not read it. '
+                    f'{esc(parameter.note)}</div>',
+                    unsafe_allow_html=True,
+                )
+        if event.quote and event.quote.strip() != event.action.strip():
             st.markdown(
-                f'<div class="cue">The video says <b>{esc(parameter.value)} '
-                f'{esc(parameter.unit)}</b>. {esc(parameter.note)}</div>',
-                unsafe_allow_html=True,
-            )
+                f'<span class="said">on screen: &ldquo;'
+                f'{esc(event.quote)}&rdquo;</span>',
+                unsafe_allow_html=True)
         for description in _views(run, event):
             st.markdown(
                 f'<div class="view"><b>The video shows</b> &mdash; '
@@ -362,18 +413,14 @@ def _original(run: Run, claim) -> str:
 
 
 def _instruction(event) -> str:
-    if not event.uses:
-        return event.action
-    parts = []
-    for use in event.uses:
-        claim = use.amount
-        if claim.status in ("explicit", "confirmed"):
-            parts.append(f"{amount_text(claim)} {use.name}".strip())
-        elif claim.status == "vague":
-            parts.append(f"{claim.raw_phrase} {use.name}")
-        else:
-            parts.append(f"{use.name} (how much is still open)")
-    return "Add " + ", ".join(parts)
+    """The step as the assembly wrote it, out of fields that have evidence.
+
+    The app used to build this sentence a second time, from the same claims
+    but by its own rules, which meant the screen and the download could
+    disagree about what the recipe said. There is one sentence now and it is
+    made where the evidence is.
+    """
+    return event.action or "step"
 
 
 def _sanitised(run: Run) -> dict:

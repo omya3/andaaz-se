@@ -202,9 +202,16 @@ class IngredientUse:
 
 @dataclass
 class Event:
-    """One thing that happened in the pan, with everything that witnessed it."""
+    """One thing that happened in the pan, with everything that witnessed it.
+
+    `action` is generated from fields that have evidence behind them. `quote`
+    is the source text it was generated from, kept verbatim and labelled as a
+    quotation, because raw text read off a video is untrusted input and must
+    never be rendered as something the app is telling the reader to do.
+    """
     id: str
     action: str
+    quote: str = ""
     stage: str = "unknown"
     start_ms: Optional[int] = None
     end_ms: Optional[int] = None
@@ -223,6 +230,8 @@ class Question:
     prompt: str
     options: list[Alternative] = field(default_factory=list)
     source_ids: list[str] = field(default_factory=list)
+    # Why this could not be settled, in words the cook can act on.
+    why: str = ""
     response: Optional[str] = None
     history: list[str] = field(default_factory=list)
 

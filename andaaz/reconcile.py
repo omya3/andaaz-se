@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from . import decide as D
 from . import lexicon as L
 from . import quantities as Q
 from .attach import attach
@@ -177,110 +178,45 @@ class _Candidate:
 
 def _reconcile_group(subject: str, candidates: list[_Candidate],
                      report: Reconciliation) -> ReportClaim:
-    """Settle one ingredient's amount across every source that mentioned it."""
-    claim = ReportClaim(subject=subject,
-                        source_ids=[c.evidence.id for c in candidates],
-                        preparation=next((c.preparation for c in candidates
-                                          if c.preparation), ""))
+    """Settle one ingredient's amount across every source that mentioned it.
 
-    numeric = [c for c in candidates if c.amount.is_numeric]
-    vague = [c for c in candidates if c.amount.status == "vague"]
-    if not numeric:
-        if vague:
-            claim.status = "vague"
-            claim.raw_phrase = vague[0].amount.raw
-            claim.source_ids = [c.evidence.id for c in vague]
-        else:
-            claim.status = "unknown"
-            report.mentions_without_amount.append(subject)
-        return claim
+    The deciding is not done here. It is done in `decide`, by the same
+    function the live pipeline calls, which is the only way these fixtures
+    say anything about the app the cook actually uses. This function turns
+    the answer into the shape the review report wants.
+    """
+    readings = [D.Reading(evidence=c.evidence, amount=c.amount,
+                          subject=subject, preparation=c.preparation)
+                for c in candidates]
+    decision = D.decide(readings)
 
-    independent = [c for c in numeric if not c.evidence.is_derived]
-    derived = [c for c in numeric if c.evidence.is_derived]
+    claim = ReportClaim(
+        subject=subject,
+        source_ids=list(decision.evidence_ids),
+        preparation=next((c.preparation for c in candidates
+                          if c.preparation), ""),
+        value=decision.value, range=decision.range,
+        raw_phrase=decision.raw_phrase, status=decision.status,
+        note=decision.note,
+        rejected_as_authority=list(decision.rejected_as_authority),
+        less_specific_source=decision.less_specific_source,
+        spoken_unit=decision.spoken_unit,
+    )
+    if decision.is_published or decision.status in ("review", "conflict"):
+        # "2 carrots" has no unit word, and the unit is not missing - it is
+        # a count of whole things. Leaving it blank reads as an unknown
+        # measure.
+        claim.unit = decision.unit or ("count" if decision.value else None)
+    if decision.status == "unknown":
+        report.mentions_without_amount.append(subject)
 
-    if not independent:
-        # Only a generated caption said this. It is a reading of something
-        # we never heard, so it is a proposal, not an amount.
-        chosen = derived[0]
-        claim.status = "review"
-        claim.note = "only a derived caption carried this number"
-        _publish(claim, chosen, [c.evidence.id for c in derived])
-        return claim
-
-    chosen, supporting, conflicting = _choose(independent, claim)
-    _publish(claim, chosen, supporting)
-    claim.status = "explicit"
-
-    if conflicting:
-        # Two sources we have no reason to rank. Publishing either one would
-        # be a coin toss presented as a fact.
-        claim.status = "conflict"
-        claim.value = claim.range = claim.unit = None
-        claim.note = "sources disagree and neither is better placed"
-        for other in conflicting:
-            claim.alternatives_note(other) if False else None
-        claim.source_ids = supporting + [c.evidence.id for c in conflicting]
-        return claim
-
-    for candidate in derived:
-        if Q.equivalent(candidate.amount, chosen.amount) or \
-                Q.compatible_precision(candidate.amount, chosen.amount) or \
-                Q.compatible_precision(chosen.amount, candidate.amount):
-            pair = sorted([candidate.evidence.id, chosen.evidence.id])
-            if pair not in report.same_statement:
-                report.same_statement.append(pair)
-        else:
-            # A caption generated from speech cannot outvote the speech. It
-            # also cannot be ignored: the disagreement is the finding.
-            report.flag_discrepancy.append(
-                [candidate.evidence.id] + supporting)
-            claim.rejected_as_authority.append(candidate.evidence.id)
-            claim.status = "review"
-            claim.note = ("an automatic caption of this line read a different "
-                          "amount")
+    for pair in decision.same_statement:
+        if pair not in report.same_statement:
+            report.same_statement.append(pair)
+    for group in decision.flag_discrepancy:
+        if group not in report.flag_discrepancy:
+            report.flag_discrepancy.append(group)
     return claim
-
-
-def _choose(independent: list[_Candidate], claim: ReportClaim
-            ) -> tuple[_Candidate, list[str], list[_Candidate]]:
-    """Pick between sources that each saw the thing for themselves."""
-    chosen = independent[0]
-    supporting = [chosen.evidence.id]
-    conflicting: list[_Candidate] = []
-    for other in independent[1:]:
-        if Q.equivalent(other.amount, chosen.amount):
-            supporting.append(other.evidence.id)
-        elif Q.compatible_precision(chosen.amount, other.amount):
-            # "Quarter spoon" and "1/4 Tsp" agree; the label is simply more
-            # specific, and the spoon size is the label's claim, not the cook's.
-            claim.less_specific_source = chosen.evidence.id
-            claim.spoken_unit = chosen.amount.unit
-            chosen = other
-            supporting.append(other.evidence.id)
-        elif Q.compatible_precision(other.amount, chosen.amount):
-            claim.less_specific_source = other.evidence.id
-            claim.spoken_unit = other.amount.unit
-            supporting.append(other.evidence.id)
-        else:
-            conflicting.append(other)
-    return chosen, supporting, conflicting
-
-
-def _publish(claim: ReportClaim, candidate: _Candidate, source_ids: list[str]) -> None:
-    claim.value = candidate.amount.value
-    claim.range = candidate.amount.range
-    # "2 carrots" has no unit word, and the unit is not missing - it is a
-    # count of whole things. Leaving it blank reads as an unknown measure.
-    claim.unit = candidate.amount.unit or "count"
-    claim.raw_phrase = candidate.amount.raw
-    claim.source_ids = source_ids
-
-
-def _alternatives_note(*_args, **_kwargs) -> None:
-    return None
-
-
-ReportClaim.alternatives_note = _alternatives_note  # type: ignore[attr-defined]
 
 
 # --- the whole case --------------------------------------------------------

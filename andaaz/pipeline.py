@@ -273,7 +273,8 @@ def preview(video: Path, on_progress: Progress = _noop,
     for problem in problems:
         if problem.severity == "degrade":
             run.warnings.append(f"withdrawn - {problem.where}: {problem.what}")
-    run.questions = timeline.questions_for(run.events, run.evidence)
+    run.questions = timeline.carry_answers(
+        run.questions, timeline.questions_for(run.events, run.evidence))
     _collect_crops(run, frames, workdir)
 
     run.result_kind, run.reason = timeline.classify_result(

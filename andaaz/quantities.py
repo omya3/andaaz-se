@@ -107,6 +107,20 @@ def _render(value: Fraction, source_token: str) -> str:
     return f"{value.numerator}/{value.denominator}"
 
 
+def _until_next_number(text: str) -> str:
+    """The run of text before the next number begins."""
+    match = _TOKEN_RE.search(text)
+    return text[:match.start()] if match else text
+
+
+def _after_previous_number(text: str) -> str:
+    """The run of text after the last number ends."""
+    last = None
+    for match in _TOKEN_RE.finditer(text):
+        last = match
+    return text[last.end():] if last else text
+
+
 def _unit_near(text: str, start: int, end: int
                ) -> tuple[Optional[str], list[str], tuple[int, int]]:
     """The unit belonging to a number: to its right, else just to its left.
@@ -114,12 +128,16 @@ def _unit_near(text: str, start: int, end: int
     Also returns where the unit word sits, so callers can treat the number
     and its unit as one thing.
     """
-    right = text[end:end + 28]
+    # A unit never reaches across another number to find its value. In
+    # "add onion and 2 tomatoes, cook 10 minutes" the nearest unit word to
+    # the 2 is "minutes", and adopting it makes two minutes of tomato.
+    right = _until_next_number(text[end:end + 28])
     unit, idx, u_end = L.find_unit(right)
     if unit and idx <= 3:
         return unit, [], (end + idx, end + u_end)
     left_start = max(0, start - 20)
-    left = text[left_start:start]
+    left = _after_previous_number(text[left_start:start])
+    left_start += len(text[left_start:start]) - len(left)
     l_unit, l_idx, l_end = L.find_unit(left)
     if l_unit and len(left) - l_end <= 3:
         return l_unit, ["unit_precedes_value"], (left_start + l_idx, left_start + l_end)
@@ -133,6 +151,8 @@ def _unit_near(text: str, start: int, end: int
 def _kind_for(unit: Optional[str]) -> str:
     if unit in ("min", "sec"):
         return "duration"
+    if unit in ("C", "F"):
+        return "temperature"
     if unit == "whistle":
         return "setting"
     if unit in (None, "count"):
