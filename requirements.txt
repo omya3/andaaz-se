@@ -1,3 +1,16 @@
-boto3>=1.35.0
+# The local half. Needed for every run, cloud or not.
+pillow>=10.0.0
+numpy>=1.26.0
 streamlit>=1.40.0
 python-dotenv>=1.0.0
+
+# The cloud half. Imported only by the branches that use it, so the app
+# still runs without credentials.
+boto3>=1.35.0
+
+# Tests.
+pytest>=8.0.0
+
+# Not pip-installable, and the local branches need them:
+#   brew install ffmpeg tesseract
+# For Devanagari OCR, also:  brew install tesseract-lang

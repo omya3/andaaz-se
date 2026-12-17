@@ -24,7 +24,12 @@ _WORDS = sorted(
     (w for w in L.WORD_NUMBERS if w not in ("a", "an")),
     key=len, reverse=True,
 )
-_WORD_RE = "|".join(re.escape(w) for w in _WORDS)
+# Word numbers must stand alone. Without this guard "consistency" contains
+# "ten", "often" contains "ten", and an instruction about the look of a
+# mixture turns into a quantity of ten of something.
+_WORD_RE = (r"(?<![^\W\d_])(?:"
+            + "|".join(re.escape(w) for w in _WORDS)
+            + r")(?![^\W\d_])")
 
 _MIXED = r"\d+\s+\d+\s*/\s*\d+"
 _FRACTION = r"\d+\s*/\s*\d+"
@@ -54,6 +59,10 @@ class Amount:
     kind: str = "quantity"
     flags: list[str] = field(default_factory=list)
     span: tuple[int, int] = (-1, -1)
+    # The number together with its unit word. "1 Kilo carrots" puts the unit
+    # between the number and the ingredient, so attaching by distance from
+    # the digits alone sends the amount to whatever comes next instead.
+    full_span: tuple[int, int] = (-1, -1)
     value_num: Optional[float] = None
 
     @property
@@ -98,22 +107,27 @@ def _render(value: Fraction, source_token: str) -> str:
     return f"{value.numerator}/{value.denominator}"
 
 
-def _unit_near(text: str, start: int, end: int) -> tuple[Optional[str], list[str]]:
-    """The unit belonging to a number: to its right, else just to its left."""
+def _unit_near(text: str, start: int, end: int
+               ) -> tuple[Optional[str], list[str], tuple[int, int]]:
+    """The unit belonging to a number: to its right, else just to its left.
+
+    Also returns where the unit word sits, so callers can treat the number
+    and its unit as one thing.
+    """
     right = text[end:end + 28]
-    unit, idx, _ = L.find_unit(right)
+    unit, idx, u_end = L.find_unit(right)
     if unit and idx <= 3:
-        return unit, []
-    left = text[max(0, start - 20):start]
-    unit, idx, u_end = L.find_unit(left)
-    if unit and len(left) - u_end <= 3:
-        return unit, ["unit_precedes_value"]
+        return unit, [], (end + idx, end + u_end)
+    left_start = max(0, start - 20)
+    left = text[left_start:start]
+    l_unit, l_idx, l_end = L.find_unit(left)
+    if l_unit and len(left) - l_end <= 3:
+        return l_unit, ["unit_precedes_value"], (left_start + l_idx, left_start + l_end)
+    if l_unit:
+        return l_unit, ["unit_distant"], (left_start + l_idx, left_start + l_end)
     if unit:
-        return unit, ["unit_distant"]
-    unit, idx, _ = L.find_unit(right)
-    if unit:
-        return unit, ["unit_distant"]
-    return None, []
+        return unit, ["unit_distant"], (end + idx, end + u_end)
+    return None, [], (-1, -1)
 
 
 def _kind_for(unit: Optional[str]) -> str:
@@ -160,8 +174,10 @@ def scan(text: str) -> list[Amount]:
             continue
         # A bare "a"/"one" with no unit and no ingredient is not an amount.
         start, end = match.span()
-        unit, unit_flags = _unit_near(norm, start, end)
+        unit, unit_flags, unit_span = _unit_near(norm, start, end)
         flags = list(unit_flags)
+        full = (min(start, unit_span[0]) if unit_span[0] >= 0 else start,
+                max(end, unit_span[1]) if unit_span[1] >= 0 else end)
 
         if hi_token is not None:
             hi = _to_fraction(hi_token)
@@ -178,6 +194,7 @@ def scan(text: str) -> list[Amount]:
                     kind=_kind_for(unit),
                     flags=_dedupe(flags),
                     span=(start, end),
+                    full_span=full,
                     value_num=float(lo),
                 ))
                 continue
@@ -191,6 +208,7 @@ def scan(text: str) -> list[Amount]:
             kind=_kind_for(unit),
             flags=_dedupe(flags),
             span=(start, end),
+            full_span=full,
             value_num=float(lo),
         ))
     return out

@@ -242,13 +242,18 @@ def normalise(text: str) -> str:
 
 
 def fold_punctuation(text: str) -> str:
-    """Flatten stray marks so a misread full stop cannot split a name.
+    """Flatten stray marks, but never the ones holding a number together.
 
     OCR turns "TAMARIND EXTRACT" into "TAMARIND. EXTRACT" often enough that
-    matching on the raw string invents a second ingredient called tamarind.
+    matching the raw string invents a second ingredient called tamarind. The
+    same blunt fold applied to "1/2" or "4-5" would destroy a fraction and a
+    range, so a dot, slash or dash keeps its place only between two digits.
     """
-    return re.sub(r"[^\w\u0900-\u097f\u0b80-\u0bff]+", " ",
-                  normalise(text)).strip()
+    text = normalise(text)
+    text = re.sub(r"(?<=\d)\s*([./\u2013-])\s*(?=\d)", r"\1", text)
+    text = re.sub(r"[^\w\s./\u2013\-\u0900-\u097f\u0b80-\u0bff]+", " ", text)
+    text = re.sub(r"(?<!\d)[./\u2013-]|[./\u2013-](?!\d)", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def find_ingredients(text: str) -> list[tuple[str, int, int]]:
@@ -283,24 +288,63 @@ def _word_bounded(text: str, start: int, end: int) -> bool:
 
 
 def find_unit(text: str) -> tuple[str | None, int, int]:
+    """The nearest unit word, preferring the longest alias at that position.
+
+    Nearest, not longest overall: in "1 Kilo carrots ... 1.5 litres milk" the
+    longest alias in range is "litres", and letting it win hands the carrots
+    a volume.
+    """
     low = normalise(text).lower()
+    best: tuple[int, int, str] | None = None
     for alias, canon in _UNIT_LOOKUP:
         idx = low.find(alias)
-        if idx >= 0 and _word_bounded(low, idx, idx + len(alias)):
-            return canon, idx, idx + len(alias)
-    return None, -1, -1
+        while idx >= 0:
+            if _word_bounded(low, idx, idx + len(alias)):
+                candidate = (idx, -len(alias), canon)
+                if best is None or candidate < best:
+                    best = candidate
+                break
+            idx = low.find(alias, idx + 1)
+    if best is None:
+        return None, -1, -1
+    idx, negative_length, canon = best
+    return canon, idx, idx - negative_length
 
 
-def is_vague(text: str) -> str | None:
-    """The vague phrase in `text`, if there is one."""
+def find_vague(text: str) -> tuple[str, int, int] | None:
+    """The vague phrase in `text` and where it sits, if there is one."""
     low = normalise(text).lower()
     if any(m in low for m in NOT_QUANTITY):
         return None
     for phrase in sorted(VAGUE_PHRASES, key=len, reverse=True):
         idx = low.find(phrase.lower())
         if idx >= 0 and _word_bounded(low, idx, idx + len(phrase)):
-            return phrase
+            return phrase, idx, idx + len(phrase)
     return None
+
+
+def is_vague(text: str) -> str | None:
+    """The vague phrase in `text`, if there is one."""
+    found = find_vague(text)
+    return found[0] if found else None
+
+
+def same_subject(left: str, right: str) -> bool:
+    """Are these two canonical names talking about the same thing?
+
+    A garbled read of "TOOR DAL" that only yields "DAL" is the same
+    ingredient seen badly, not a second one - and the specific name should
+    win. "coconut oil" and "oil" behave the same way. "water" and "tomato"
+    do not, which is the whole point of checking words rather than letters.
+    """
+    if left == right:
+        return True
+    left_words, right_words = set(left.split()), set(right.split())
+    return left_words < right_words or right_words < left_words
+
+
+def more_specific(left: str, right: str) -> str:
+    return left if len(left.split()) >= len(right.split()) else right
 
 
 def has_any(text: str, markers: list[str]) -> str | None:

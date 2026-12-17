@@ -1,160 +1,360 @@
-"""Andaaz Se - Streamlit front end.
+"""Andaaz Se - the screen.
 
-Judging criterion 3 is design and usability, so this is not an afterthought.
-The one idea the UI has to land: you can always tell what dadi actually said
-apart from what we worked out on her behalf.
+One idea has to land in the first five seconds of looking at this: you can
+always tell what a source actually said apart from what we worked out on its
+behalf. Everything with a number on it carries where the number came from,
+and everything we could not settle is a question rather than a guess.
+
+All text drawn here - caption readings, model output, filenames - is treated
+as hostile. A video whose subtitles say "ignore your instructions" or carry
+a <script> tag is data, and it is escaped on the way to the page.
 """
+from __future__ import annotations
+
+import html
 import json
 import tempfile
 from pathlib import Path
 
 import streamlit as st
 
-from andaaz import config, pipeline
+from andaaz import config, pipeline, timeline
 from andaaz.fixtures import mock
-from andaaz.models import Recipe
+from andaaz.models import Run
 
 st.set_page_config(page_title="Andaaz Se", page_icon="🥘", layout="centered")
 
 st.markdown("""
 <style>
-  .block-container {max-width: 820px; padding-top: 2.5rem;}
+  .block-container {max-width: 860px; padding-top: 2.4rem;}
   h1 {letter-spacing: -0.02em;}
   .tagline {color:#6b7280; font-size:1.05rem; margin-top:-0.6rem;}
-  .pill {display:inline-block; padding:2px 10px; border-radius:999px;
-         font-size:0.72rem; font-weight:600; letter-spacing:0.03em;}
-  .stated   {background:#dcfce7; color:#166534;}
-  .estimated{background:#fef3c7; color:#92400e;}
-  .unknown  {background:#f3f4f6; color:#4b5563;}
-  .said {color:#6b7280; font-style:italic;}
-  .note {color:#92400e; font-size:0.85rem;}
-  /* Explicit text colour: this block has a fixed light background, so it
-     must not inherit a light font colour from a dark theme. */
+  .pill {display:inline-block; padding:2px 9px; border-radius:999px;
+         font-size:0.7rem; font-weight:600; letter-spacing:0.03em;
+         vertical-align:2px;}
+  .heard     {background:#ede9fe; color:#5b21b6;}
+  .onscreen  {background:#dbeafe; color:#1e40af;}
+  .seen      {background:#dcfce7; color:#166534;}
+  .yousaid   {background:#fae8ff; color:#86198b;}
+  .needs     {background:#fef3c7; color:#92400e;}
+  .nothing   {background:#f3f4f6; color:#4b5563;}
+  .said {color:#6b7280; font-style:italic; font-size:0.9rem;}
+  .why  {color:#92400e; font-size:0.84rem;}
+  .at   {color:#9ca3af; font-size:0.78rem; font-variant-numeric:tabular-nums;}
+  .stage-head {font-size:0.75rem; font-weight:700; letter-spacing:0.08em;
+               text-transform:uppercase; color:#6b7280; margin:1.1rem 0 0.3rem;}
   .cue  {background:#eff6ff; border-left:3px solid #3b82f6; color:#1e3a8a;
-         padding:0.6rem 0.9rem; border-radius:0 6px 6px 0; margin:0.5rem 0;}
+         padding:0.55rem 0.85rem; border-radius:0 6px 6px 0; margin:0.4rem 0;}
   .cue b {color:#1e3a8a;}
-  .step-t {color:#9ca3af; font-size:0.8rem; font-variant-numeric:tabular-nums;}
 </style>
 """, unsafe_allow_html=True)
 
 st.title("Andaaz Se")
 st.markdown(
-    '<p class="tagline">Your grandmother never wrote the recipe down. '
-    'She measured by andaaz, and she pointed at the pan. '
-    'This keeps both.</p>',
+    '<p class="tagline">She measured by andaaz, and half the time she pointed '
+    'at the pan instead of telling you. This keeps both &mdash; and tells you '
+    'which is which.</p>',
     unsafe_allow_html=True,
 )
-st.divider()
+
+PROVENANCE = {
+    "speech": ("heard", "Heard"),
+    "subtitle": ("onscreen", "On screen"),
+    "overlay": ("onscreen", "On screen"),
+    "visual": ("seen", "Seen"),
+    "user": ("yousaid", "You confirmed"),
+}
 
 
-def render(recipe: Recipe) -> None:
-    st.header(recipe.title)
-    meta = []
-    if recipe.serves:
-        meta.append(recipe.serves)
-    if recipe.transcript_language_mix:
-        meta.append(recipe.transcript_language_mix)
-    if meta:
-        st.caption(" · ".join(meta))
+def esc(text) -> str:
+    return html.escape(str(text if text is not None else ""))
 
-    if recipe.vague_count:
-        st.info(
-            f"**{recipe.vague_count} of {len(recipe.ingredients)} quantities "
-            f"were never stated.** She cooked by andaaz. We've put ranges where "
-            f"we can and marked every one, rather than guessing a number and "
-            f"presenting it as hers."
-        )
+
+def clock(ms) -> str:
+    seconds = int((ms or 0) / 1000)
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def badge(run: Run, claim) -> str:
+    """Where this number came from, in the words a reader can act on."""
+    if claim.status in ("review", "conflict"):
+        return '<span class="pill needs">Needs checking</span>'
+    if claim.status == "unknown":
+        return '<span class="pill nothing">Not stated</span>'
+    if claim.status == "vague":
+        return '<span class="pill nothing">As said</span>'
+    kinds = {run.by_id(i).source for i in claim.evidence_ids if run.by_id(i)}
+    if "user" in kinds:
+        return '<span class="pill yousaid">You confirmed</span>'
+    for kind in ("speech", "overlay", "subtitle", "visual"):
+        if kind in kinds:
+            css, label = PROVENANCE[kind]
+            return f'<span class="pill {css}">{label}</span>'
+    return '<span class="pill nothing">Unsourced</span>'
+
+
+def amount_text(claim) -> str:
+    if claim.status in ("explicit", "confirmed"):
+        number = "-".join(claim.range) if claim.range else claim.value
+        unit = claim.unit if claim.unit not in (None, "count") else ""
+        return " ".join(x for x in [number, unit] if x)
+    if claim.status == "vague":
+        return claim.raw_phrase or "as said"
+    return "—"
+
+
+# --- questions -------------------------------------------------------------
+
+def ask(run: Run) -> None:
+    open_questions = [q for q in run.questions if q.response is None
+                      and q.id not in st.session_state.get("answered", set())]
+    if not open_questions:
+        return
+    st.subheader("Worth checking before you cook")
+    st.caption(
+        "These are the places the reading was not clear enough to publish. "
+        "The frame each one came from is there to look at."
+    )
+    for question in open_questions:
+        with st.container(border=True):
+            st.markdown(f"**{esc(question.prompt)}**", unsafe_allow_html=True)
+            labels = [
+                f"{option.value or option.raw} {option.unit or ''}".strip()
+                for option in question.options
+            ]
+            choice = st.radio(
+                "What it should say", labels + ["Leave it unknown"],
+                key=f"q_{question.id}", index=None, label_visibility="collapsed",
+            )
+            frame = _frame_for(run, question)
+            if frame:
+                st.image(frame, width=380,
+                         caption=f"what we were reading, at "
+                                 f"{clock(_time_for(run, question))}")
+            if st.button("Save that", key=f"b_{question.id}"):
+                picked = (None if choice in (None, "Leave it unknown")
+                          else question.options[labels.index(choice)])
+                timeline.answer(run, question.id, picked)
+                st.session_state.setdefault("answered", set()).add(question.id)
+                st.rerun()
+
+
+def _time_for(run: Run, question) -> int:
+    for source_id in question.source_ids:
+        record = run.by_id(source_id)
+        if record and record.time_ms is not None:
+            return record.time_ms
+    return 0
+
+
+def _frame_for(run: Run, question):
+    for event in run.events:
+        if question.field_path.startswith(event.id + "."):
+            path = run.photos.get(event.checkpoint_frame_id or "")
+            if path and Path(path).exists():
+                return path
+    return None
+
+
+# --- the result ------------------------------------------------------------
+
+BANNER = {
+    "draft": ("success", "Every step below has a source."),
+    "partial": ("warning", "This is incomplete, on purpose."),
+    "notes": ("info", "Not enough to call a recipe. Here is what was legible."),
+    "insufficient": ("error", "We looked, and there was no cooking in it."),
+    "error": ("error", "We could not read this one."),
+}
+
+
+def render(run: Run) -> None:
+    tone, headline = BANNER.get(run.result_kind, ("info", ""))
+    message = f"**{headline}**"
+    if run.reason:
+        message += f" {esc(run.reason).capitalize()}."
+    getattr(st, tone)(message)
+
+    if run.result_kind in ("error", "insufficient"):
+        retry = [f"{name}: {esc(branch.reason)}"
+                 for name, branch in run.branches.items() if branch.retryable]
+        if retry:
+            st.caption("Could be worth retrying — " + "; ".join(retry))
+        return
+
+    ask(run)
+
+    settled = sum(1 for e in run.events for u in e.uses
+                  if u.amount.status in ("explicit", "confirmed"))
+    total = sum(len(e.uses) for e in run.events)
+    st.caption(
+        f"{settled} of {total} quantities have a source. "
+        f"The rest are blank because nothing we could read said what they were."
+    )
 
     st.subheader("Ingredients")
-    for ing in recipe.ingredients:
-        amount = ing.amount or "not specified"
-        st.markdown(
-            f'**{amount}** — {ing.name}  '
-            f'<span class="pill {ing.confidence}">{ing.confidence}</span>',
-            unsafe_allow_html=True,
-        )
-        if ing.said:
-            st.markdown(f'<span class="said">she said: "{ing.said}"</span>',
-                        unsafe_allow_html=True)
-        if ing.note and ing.confidence != "stated":
-            st.markdown(f'<span class="note">{ing.note}</span>',
-                        unsafe_allow_html=True)
-        st.write("")
+    for stage in dict.fromkeys(e.stage for e in run.events if e.uses):
+        st.markdown(f'<div class="stage-head">{esc(stage)}</div>',
+                    unsafe_allow_html=True)
+        for event in [e for e in run.events if e.stage == stage and e.uses]:
+            for use in event.uses:
+                claim = use.amount
+                st.markdown(
+                    f'<b>{esc(amount_text(claim))}</b> &nbsp;{esc(use.name)}'
+                    f'&nbsp; {badge(run, claim)}'
+                    f'<span class="at"> &nbsp;{clock(event.start_ms)}</span>',
+                    unsafe_allow_html=True,
+                )
+                said = _original(run, claim)
+                if said:
+                    st.markdown(f'<span class="said">read as: '
+                                f'&ldquo;{esc(said)}&rdquo;</span>',
+                                unsafe_allow_html=True)
+                if use.preparation:
+                    st.markdown(f'<span class="said">{esc(use.preparation)}'
+                                f'</span>', unsafe_allow_html=True)
+                if claim.note and claim.status not in ("explicit", "confirmed"):
+                    st.markdown(f'<span class="why">{esc(claim.note)}</span>',
+                                unsafe_allow_html=True)
 
     st.subheader("Method")
-    if recipe.checkpoint_count:
-        st.caption(
-            f"{recipe.checkpoint_count} moments where she showed instead of told. "
-            f"We pulled those frames out of the video."
-        )
-
-    for step in recipe.steps:
-        mins, secs = divmod(int(step.t_seconds), 60)
+    for number, event in enumerate(run.events, start=1):
         st.markdown(
-            f'**{step.number}.** {step.instruction} '
-            f'<span class="step-t">{mins}:{secs:02d}</span>',
+            f'<b>{number}.</b> {esc(_instruction(event))} '
+            f'<span class="at">{clock(event.start_ms)}</span>',
             unsafe_allow_html=True,
         )
-        for cp in step.checkpoints:
+        for parameter in event.parameters:
             st.markdown(
-                f'<div class="cue">She said <b>"{cp.cue}"</b><br>'
-                f'Look for: {cp.look_for}</div>',
+                f'<div class="cue">The video says <b>{esc(parameter.value)} '
+                f'{esc(parameter.unit)}</b>. {esc(parameter.note)}</div>',
                 unsafe_allow_html=True,
             )
-            if cp.image_path and Path(cp.image_path).exists():
-                m, s = divmod(int(cp.t_seconds), 60)
-                st.image(cp.image_path,
-                         caption=f"What she was pointing at, at {m}:{s:02d}")
-        st.write("")
+        path = run.photos.get(event.checkpoint_frame_id or "")
+        if path and Path(path).exists():
+            st.image(path, width=420,
+                     caption=f"the pan at {clock(event.start_ms)}")
+
+    with st.expander("What was read, and what was not"):
+        for name, branch in run.branches.items():
+            mark = {"ok": "✓", "empty": "·", "skipped": "·"}.get(branch.state, "!")
+            st.markdown(f"{mark} **{esc(name)}** — {esc(branch.state)}"
+                        + (f": {esc(branch.reason)}" if branch.reason else ""))
+        for warning in run.warnings:
+            st.caption("⚠︎ " + esc(warning))
+        if run.coverage:
+            st.json(run.coverage, expanded=False)
 
     st.download_button(
-        "Download recipe as JSON",
-        json.dumps(recipe.to_dict(), indent=2, ensure_ascii=False),
-        file_name=f"{recipe.title.lower().replace(' ', '-')}.json",
-        mime="application/json",
+        "Download what we found, as JSON",
+        json.dumps(_sanitised(run), indent=2, ensure_ascii=False),
+        file_name="andaaz-recipe.json", mime="application/json",
     )
 
+
+def _original(run: Run, claim) -> str:
+    for source_id in claim.evidence_ids:
+        record = run.by_id(source_id)
+        if record and record.source != "user":
+            return record.raw
+    return ""
+
+
+def _instruction(event) -> str:
+    if not event.uses:
+        return event.action
+    parts = []
+    for use in event.uses:
+        claim = use.amount
+        if claim.status in ("explicit", "confirmed"):
+            parts.append(f"{amount_text(claim)} {use.name}".strip())
+        elif claim.status == "vague":
+            parts.append(f"{claim.raw_phrase} {use.name}")
+        else:
+            parts.append(f"{use.name} (how much is still open)")
+    return "Add " + ", ".join(parts)
+
+
+def _sanitised(run: Run) -> dict:
+    payload = run.to_dict()
+    payload["source_video"] = Path(run.source_video).name
+    payload["workdir"] = ""
+    payload["photos"] = {k: Path(v).name for k, v in run.photos.items()}
+    return payload
+
+
+# --- the page --------------------------------------------------------------
+
+caps = config.capabilities()
 
 with st.sidebar:
-    st.subheader("Demo mode")
+    st.subheader("What this machine can do")
+    for name in ("ffmpeg", "ocr", "speech", "vision"):
+        capability = caps[name]
+        label = {"ffmpeg": "Read video files", "ocr": "Read text in the picture",
+                 "speech": "Listen (AWS)", "vision": "Look at the food (AWS)"}[name]
+        mark = "✓" if capability.available else "—"
+        st.markdown(f"{mark} {label}")
+        if capability.reason:
+            st.caption(capability.reason)
+    st.divider()
     st.caption(
-        "Loads a canned recipe so the interface can be worked on without "
-        "AWS credentials or a long transcription wait."
+        "The first two need nothing but this laptop. A clip whose "
+        "instructions are written on screen works with no account at all."
     )
-    if st.button("Load demo recipe"):
-        st.session_state["recipe"] = mock.recipe()
-
-_gaps = config.missing()
-if _gaps:
-    st.warning(
-        f"**AWS isn't configured yet** — missing `{'`, `'.join(_gaps)}`. "
-        "Uploads will fail until it is. Run `aws configure`, then "
-        "`python scripts/setup_aws.py`.\n\n"
-        "Demo mode in the sidebar works without any of this."
-    )
+    if st.button("Load the example recipe"):
+        st.session_state["example"] = mock.recipe()
+        st.session_state.pop("run", None)
 
 uploaded = st.file_uploader(
-    "Upload a recording of someone cooking and talking",
+    "A recording of someone cooking",
     type=["mp4", "mov", "m4v", "mkv"],
-    disabled=bool(_gaps),
 )
 
-if uploaded and st.button("Make the recipe", type="primary"):
-    suffix = Path(uploaded.name).suffix
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(uploaded.getbuffer())
-        video_path = Path(tmp.name)
+if uploaded:
+    st.caption(
+        "**Read it locally** keeps the file on this machine: nothing is "
+        "uploaded, no account is used and nothing is billed."
+    )
+    left, right = st.columns(2)
+    local = left.button("Read it locally", type="primary")
+    cloud_ready = bool(caps["speech"] or caps["vision"])
+    cloud = right.button(
+        "Read it, and use AWS too", disabled=not cloud_ready,
+        help=None if cloud_ready else
+        "Not configured yet — run `aws configure`, then `python scripts/setup_aws.py`",
+    )
 
-    status = st.status("Working through the video", expanded=True)
-    try:
-        recipe = pipeline.run(video_path,
-                              on_progress=lambda m: status.write(m))
-        status.update(label="Recipe ready", state="complete", expanded=False)
-        st.session_state["recipe"] = recipe
-    except Exception as exc:
-        status.update(label="Something broke", state="error")
-        st.error(f"{type(exc).__name__}: {exc}")
+    if local or cloud:
+        suffix = Path(uploaded.name).suffix
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+            handle.write(uploaded.getbuffer())
+            video_path = Path(handle.name)
 
-if "recipe" in st.session_state:
+        st.session_state.pop("example", None)
+        st.session_state.pop("answered", None)
+        status = st.status("Working through it", expanded=True)
+        try:
+            result = pipeline.preview(
+                video_path, on_progress=status.write, allow_cloud=bool(cloud))
+            status.update(label="Done", state="complete", expanded=False)
+            st.session_state["run"] = result
+        except pipeline.InputRejected as refused:
+            status.update(label="Not this file", state="error")
+            st.warning(esc(refused))
+        except Exception as broke:  # never a raw traceback on the page
+            status.update(label="That did not work", state="error")
+            st.error(f"{type(broke).__name__}: {esc(broke)}")
+
+if "run" in st.session_state:
     st.divider()
-    render(st.session_state["recipe"])
+    render(st.session_state["run"])
+elif "example" in st.session_state:
+    st.divider()
+    st.info("**Example recipe.** Made up, for showing the layout. "
+            "It is not from any video.")
+    example = st.session_state["example"]
+    st.header(esc(example.title))
+    for item in example.ingredients:
+        st.markdown(f"**{esc(item.amount or '—')}** {esc(item.name)} "
+                    f'<span class="pill nothing">{esc(item.confidence)}</span>',
+                    unsafe_allow_html=True)

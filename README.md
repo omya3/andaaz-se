@@ -1,94 +1,111 @@
 # Andaaz Se
 
-> Your grandmother never wrote the recipe down. She measured by *andaaz*, and
-> when words ran out she pointed at the pan. This keeps both.
+From a cooking video to a recipe you can check.
 
-Record someone cooking while they talk. Andaaz Se turns their running
-commentary into a recipe a first-timer can actually follow — without
-inventing the precision they never gave.
+Two things go missing when a family recipe is written down. The quantities
+were never numbers — *thoda sa*, *do chammach*, *andaaz se*. And half the
+instructions were never spoken at all: she pointed at the pan, said *ab aisa
+dikhna chahiye*, and the microphone got nothing.
 
-Built for **WeMakeDevs Winter Hacks 2026**, in collaboration with AWS Builder Center.
+Andaaz Se keeps both. Every amount carries where it came from. Every moment
+someone showed instead of told gets the actual frame from the video, so you
+can see what they meant. And everything it could not read stays blank, with
+a question attached, instead of being filled in with a plausible number.
 
----
+## It runs on a laptop with no account
 
-## What makes it different
+A lot of Indian cooking videos have no narration. The instructions are drawn
+onto the picture and the soundtrack is music, so a speech-to-text service has
+nothing to work with — the recipe is sitting in the pixels.
 
-Most transcript-to-recipe tools do the easy 80%: speech in, bullet points out.
-They fall over on the two things that actually matter in an Indian kitchen.
-
-**1. "Thoda sa" is not a measurement — so we stop pretending it is.**
-Every quantity carries what she literally said, our best reading of it, and a
-confidence label. A vague quantity becomes an honest range with its basis
-shown (`1–2 tbsp · she didn't specify; typical for 500 g carrots`), never a
-confident fake number. A recipe that lies is worse than no recipe.
-
-**2. When she points at the pan, we go and get the picture.**
-At `"ab aisa dikhna chahiye"` the microphone captures nothing useful — but the
-camera already has the answer. We detect those cues, take the timestamp, and
-pull that exact frame out of the video into the recipe as a visual checkpoint.
-A gesture the mic missed becomes a photo the reader can match against.
-
-**3. She switches language mid-sentence, and that's fine.**
-Amazon Transcribe's multi-language identification handles Hindi/English
-code-switching and tags each segment, so "thoda sa ghee daalo, then let it
-simmer" survives intact.
-
-## Where AWS fits
-
-| Piece | Service |
-|---|---|
-| Video and audio storage | **Amazon S3** |
-| Hindi/English code-switched speech | **Amazon Transcribe** (`IdentifyMultipleLanguages`) |
-| Commentary → structured recipe | **Amazon Bedrock** |
-| Frame extraction | ffmpeg (local) |
-
-## Setup
+So the first pass is entirely local: `ffprobe` to see what is in the file,
+one sequential decode at 2 fps, Tesseract over prepared frames, and the
+matching done in Python. No credentials, no upload, nothing billed.
 
 ```bash
-brew install ffmpeg
-python3 -m venv .venv && source .venv/bin/activate
+brew install ffmpeg tesseract
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env     # then fill it in
-```
 
-You need an S3 bucket and Bedrock model access in the same region.
-To see which models your account can actually call:
-
-```bash
-python scripts/smoke_test.py --list-models
-```
-
-## Run
-
-Preflight — checks credentials, bucket, ffmpeg and Bedrock:
-
-```bash
-python scripts/smoke_test.py
-```
-
-Full pipeline on one recording:
-
-```bash
-python scripts/smoke_test.py samples/dadi.mp4
-```
-
-The app:
-
-```bash
+python scripts/smoke_test.py --offline                 # what this machine can do
+python scripts/smoke_test.py --offline samples/clip.mp4
 streamlit run app.py
 ```
+
+AWS branches switch on when they are configured, and stay off when they are
+not. A missing bucket disables listening; it does not disable the app.
+
+## What it will not do
+
+The rules that cost the most to implement, and matter most:
+
+- **Corroboration gates a number, not confidence.** Tesseract was 97% sure a
+  caption read `174 tsp`. It said `1/4th tsp`. A number is published only
+  when several distinct frames read it the same way; otherwise it becomes a
+  question with the crop attached.
+- **No conversions across what nobody stated.** A katori is not 150 ml. Two
+  *chammach* is two spoonfuls of unstated size. Five whistles is five
+  whistles, never twenty minutes.
+- **Repeats stay separate.** Water at 0:27 and water at 1:08 are two
+  instructions. Merging by ingredient name deletes a step.
+- **"Found nothing" and "could not look" are different answers.** A speech
+  job that timed out never becomes "there was no narration".
+- **Nothing in the preview becomes a step.** A title card reading *15 Mins*
+  is a title, not a cooking time.
+
+## Measured, on the sample clip
+
+`python scripts/score_clip.py samples/sambar_clip.mp4` — a 120 s clip with
+music, no subtitle track, and 27 hand-marked captions:
+
+| | result | target |
+|---|---|---|
+| Captions recovered | 22 / 27 | ≥ 20 |
+| Ingredients placed in the right step | 20 / 20 | ≥ 18 |
+| Stated quantities published correctly | 14 / 18 | ≥ 14 |
+| Published values that were **wrong** | 0 | 0 |
+| Output no source supports | 0 | 0 |
+| Checkpoint photos that open | 5 / 5 | — |
+
+Four quantities were left open rather than guessed, which is the intended
+behaviour and not a shortfall. The reference CSV is read by the scorer only;
+nothing under `andaaz/` can see it.
+
+The honest caveats: one clip, English captions, and the preprocessing was
+chosen after looking at this footage. It says nothing about Hindi OCR,
+code-switched speech, or a noisy kitchen. See `docs/ACCEPTANCE.md` for what
+still needs fresh footage.
+
+## Tests
+
+```bash
+python -m pytest tests/ -q
+```
+
+76 tests, all offline — sockets are blocked at the fixture level, so a test
+cannot quietly call out or bill anything. They cover the amount grammar, the
+assembly rules, six reconciliation cases from reviewed videos, and a
+controlled pair of silent clips where the only difference is whether the
+caption is visible: the amount has to disappear with it.
 
 ## Layout
 
 ```
 andaaz/
-  config.py       environment and paths
-  models.py       Recipe / Ingredient / Step / Checkpoint
-  media.py        ffmpeg: audio extraction, frame grabs
-  transcribe.py   S3 upload, Transcribe job, transcript parsing
-  extract.py      Bedrock prompt and recipe extraction
-  pipeline.py     end to end
-app.py            Streamlit front end
-scripts/
-  smoke_test.py   preflight and single-video run
+  config.py      per-branch capability checks
+  models.py      evidence, claims, events, questions, run
+  lexicon.py     ingredient, unit and vagueness vocabulary, several scripts
+  quantities.py  the amount grammar, and the refusal to publish a bad read
+  attach.py      which number belongs to which ingredient
+  media.py       ffprobe inspection, fixed-rate decoding, subtitle export
+  captions.py    Tesseract over prepared frames, merged into caption cards
+  timeline.py    sections, stages, events, questions, recipe projection
+  reconcile.py   the decision layer, with no media involved
+  pipeline.py    branches that fail independently
+app.py           the screen
+scripts/         setup, scoring, clipping, preflight
+docs/            research, acceptance plan, reference data
 ```
+
+`docs/` holds the design packet this was built from, including the acceptance
+targets above and the reference annotations.

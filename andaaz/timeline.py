@@ -216,6 +216,17 @@ def build_events(evidence: list[Evidence],
             if existing is not None:
                 existing.evidence_ids.append(item.id)
                 existing.end_ms = max(existing.end_ms or 0, item.end_ms or 0)
+                for held in existing.uses:
+                    if L.same_subject(held.name, use.name):
+                        # Keep the fuller name, and the amount that is
+                        # actually settled rather than whichever came first.
+                        held.name = L.more_specific(held.name, use.name)
+                        if held.amount.status not in ("explicit", "confirmed") \
+                                and use.amount.status in ("explicit", "confirmed"):
+                            held.amount = use.amount
+                        held.preparation = held.preparation or use.preparation
+                        break
+                existing.action = f"add {existing.uses[0].name}"
                 continue
             event = Event(
                 id=f"e{len(events) + 1}",
@@ -258,7 +269,7 @@ def _same_addition(events: list[Event], name: str, item: Evidence,
     for event in reversed(events):
         if event.stage != f"stage {stage}":
             continue
-        if not any(use.name == name for use in event.uses):
+        if not any(L.same_subject(use.name, name) for use in event.uses):
             continue
         gap = abs((item.start_ms or 0) - (event.start_ms or 0))
         if gap <= SAME_ADDITION_MS:
@@ -354,12 +365,18 @@ def to_recipe(run: Run, title: str = "") -> Recipe:
             else:
                 shown = None
                 confidence = "unknown"
+            # A rejected reading is not a quotation. Printing "174 tsp" under
+            # "she said" would put the number back on screen in the one place
+            # a reader trusts most, with the cook's name attached to it. The
+            # candidates live in the question instead, next to the crop.
+            said = amount.raw_phrase if amount.status in (
+                "explicit", "confirmed", "vague") else ""
             note = amount.note
             if use.preparation:
                 note = (note + "; " if note else "") + use.preparation
             recipe.ingredients.append(Ingredient(
                 name=use.name,
-                said=amount.raw_phrase or "",
+                said=said or "",
                 amount=shown,
                 confidence=confidence,
                 note=note,
@@ -406,3 +423,56 @@ def _phrase(event: Event) -> str:
         else:
             parts.append(f"{use.name} (amount not settled)")
     return "Add " + ", ".join(parts)
+
+
+def answer(run: Run, question_id: str, choice: Optional[Alternative],
+           note: str = "") -> bool:
+    """Record the cook's answer to one open question.
+
+    The reading they picked becomes a claim of theirs, with its own evidence
+    record. Nothing is overwritten: the original sources stay, the readings
+    they rejected stay as alternatives, and the edit history keeps every
+    answer they have given, so a second thought is visible as a second
+    thought rather than replacing the first silently.
+    """
+    question = next((q for q in run.questions if q.id == question_id), None)
+    if question is None:
+        return False
+
+    user_id = f"u{len([e for e in run.evidence if e.source == 'user']) + 1}"
+    run.evidence.append(Evidence(
+        id=user_id, source="user",
+        raw=choice.raw if choice else "left unknown",
+        lineage_id=f"user:{question_id}",
+        anchor_ms=_anchor_of(run, question),
+        origin="original", role="confirmation", reader="user",
+    ))
+    question.response = choice.raw if choice else None
+    question.history.append(choice.raw if choice else "left unknown")
+
+    for event in run.events:
+        for use in event.uses:
+            if f"{event.id}.uses.{use.name}.amount" != question.field_path:
+                continue
+            claim = use.amount
+            if choice is None:
+                claim.status = "unknown"
+                claim.note = "you left this one open"
+            else:
+                claim.status = "confirmed"
+                claim.value = choice.value
+                claim.unit = choice.unit
+                claim.note = "you confirmed this reading"
+            claim.evidence_ids = list(dict.fromkeys(claim.evidence_ids + [user_id]))
+            if note:
+                claim.note += f" - {note}"
+            return True
+    return False
+
+
+def _anchor_of(run: Run, question: Question) -> Optional[int]:
+    for source_id in question.source_ids:
+        record = run.by_id(source_id)
+        if record is not None and record.time_ms is not None:
+            return record.time_ms
+    return None

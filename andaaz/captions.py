@@ -354,7 +354,14 @@ def _different_subjects(a: str, b: str) -> bool:
     """
     left = {name for name, _s, _e in L.find_ingredients(a)}
     right = {name for name, _s, _e in L.find_ingredients(b)}
-    return bool(left) and bool(right) and left != right
+    if not left or not right:
+        return False
+    if left == right:
+        return False
+    # One read lost a word off a compound name. Same ingredient, worse read.
+    if len(left) == 1 and len(right) == 1:
+        return not L.same_subject(next(iter(left)), next(iter(right)))
+    return True
 
 
 def merge(readings: list[Reading], interval_ms: int = 500) -> list[CaptionRead]:

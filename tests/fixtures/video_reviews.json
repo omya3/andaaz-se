@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "provenance": "Selected moments from the team's supplied Gemini review. Secondary observations, not verified transcripts. The two controls are synthetic.",
+  "scope": "Offline evidence reconciliation. Each case is independent. Only input goes to the system under test. Every time is a reported point in seconds, not a measured interval. No description or page metadata is allowed in video-only results.",
+  "observation_columns": ["id", "anchor_s", "track_id", "content"],
+  "cases": [
+    {
+      "id": "V01",
+      "url": "https://www.youtube.com/watch?v=rs-pS0kHogQ",
+      "input": {
+        "access": {"audio":"available","frames":"available","captions":"available"},
+        "tracks": {
+          "a":{"source":"speech","languages":["hi","en"]},
+          "c":{"source":"subtitle","language":"hi","script":"Deva","derived_from":"a"},
+          "o":{"source":"overlay","language":"en","script":"Latn"},
+          "v":{"source":"visual"}
+        },
+        "observations": [
+          ["a1",61,"a","इंग्रेडिएंट नीचे डिस्क्रिप्शन बॉक्स में है"],
+          ["v1",61,"v","Bowls of semolina, ghee, sugar, saffron, nuts and milk."],
+          ["a2",109,"a","दो टेबलस्पून गर्म दूध में केसर"],
+          ["c2",109,"c","दो टेबलस्पून"],
+          ["a3",115,"a","7 से 8 मिनट... लाइक सो"],
+          ["v3",121,"v","Golden toasted semolina lifted on a spoon."],
+          ["a4",137,"a","इलायची को खोलकर शुगर सिरप में"],
+          ["v4",137,"v","Four cardamom pods visible in a palm."],
+          ["a5",197,"a","2 मिनट में सूजी मिक्सचर थिक"],
+          ["o5",197,"o","Switch the flame off at this consistency..."],
+          ["v5",197,"v","Cook demonstrates the drip of the mixture."],
+          ["v6",199,"v","Phone stopwatch reads 02:03.22."]
+        ]
+      },
+      "expected": {
+        "claims":[
+          {"subject":"hot milk","value":"2","unit":"tbsp","source_ids":["a2"]},
+          {"subject":"roasting","range":["7","8"],"unit":"min","source_ids":["a3"]},
+          {"subject":"thickening","value":"2","unit":"min","source_ids":["a5"]},
+          {"subject":"switch off at shown consistency","source_ids":["o5"]}
+        ],
+        "unknown_amounts_if_present":["semolina","ghee","sugar","water","saffron","cardamom"],
+        "candidate_links":[["a3","v3"],["o5","v5"]],
+        "visible_count_only":{"source_id":"v4","value":"4","subject":"cardamom pods"},
+        "exclude_as_instruction":["v6"],
+        "same_statement":[["a2","c2"]]
+      }
+    },
+    {
+      "id": "V02",
+      "url": "https://www.youtube.com/watch?v=CuVA2MUMK5c",
+      "input": {
+        "access":{"audio":"available","frames":"available","captions":"available"},
+        "tracks":{
+          "a":{"source":"speech","languages":["ta","en"]},
+          "c":{"source":"subtitle","script":"Deva","language":"und","kind":"automatic","derived_from":"a"},
+          "o":{"source":"overlay","language":"en","script":"Latn"}
+        },
+        "observations":[
+          ["a1",17,"a","மூணு டேபிள்ஸ்பூன்... எண்ணெய்"],
+          ["o1",17,"o","Oil- 3 TbSp"],
+          ["c1",17,"c","एक टीस्पून"],
+          ["a2",48,"a","கால் ஸ்பூன்... மஞ்சள் தூள்"],
+          ["o2",48,"o","Turmeric Powder- 1/4 Tsp"],
+          ["a3",58,"a","2 முருங்கைக்காய், 2 கேரட்... 4-5 பூண்டு"],
+          ["o3",58,"o","Add Vegetables (of your choice)"],
+          ["o4",61,"o","Garlic Gloves- 4 to 5"],
+          ["a4",127,"a","அரை கப்... பருப்பு"],
+          ["o5",127,"o","Boiled Tuvar Dal- 1/2 Cup"],
+          ["a5",194,"a","2 ஸ்பூன் எண்ணெய், கடுகு, உளுத்தம்பருப்பு..."],
+          ["o6",194,"o","Add Tempering"],
+          ["o7",216,"o","Switch Off Flame"],
+          ["a6",224,"a","[Reported spoken instruction to switch off the flame]"]
+        ]
+      },
+      "expected":{
+        "claims":[
+          {"subject":"first oil addition","value":"3","unit":"tbsp","source_ids":["a1","o1"],"status":"review","rejected_as_authority":["c1"]},
+          {"subject":"turmeric","value":"1/4","unit":"tsp","source_ids":["o2"],"less_specific_source":"a2","spoken_unit":"spoon"},
+          {"subject":"drumsticks","value":"2","unit":"count","source_ids":["a3"]},
+          {"subject":"carrots","value":"2","unit":"count","source_ids":["a3"]},
+          {"subject":"garlic","range":["4","5"],"unit":"count","source_ids":["a3","o4"],"keep_raw_typo":true},
+          {"subject":"cooked tuvar dal","value":"1/2","unit":"cup","source_ids":["a4","o5"],"variety_source":"o5"},
+          {"subject":"tempering oil","value":"2","unit":"spoon","source_ids":["a5"]}
+        ],
+        "flag_discrepancy":[["c1","a1","o1"]],
+        "candidate_links":[["o7","a6"]],
+        "distinct_uses":[["a1","a5"]],
+        "retain_mentions":["mustard seeds","urad dal"],
+        "forbid":["one teaspoon as first oil amount","gloves as an ingredient","unlisted tempering ingredients","invented spoon size"]
+      }
+    },
+    {
+      "id":"V03",
+      "url":"https://www.youtube.com/watch?v=DLT7hC3oQFg",
+      "input":{
+        "access":{"audio":"unavailable","frames":"unavailable","captions":"available"},
+        "tracks":{"c":{"source":"subtitle","language":"en","script":"Latn","kind":"possibly_translated"}},
+        "observations":[
+          ["c1",149,"c","[Childhood anecdote] 40-50 Kilos at a time"],
+          ["c2",199,"c","Just a pinch of Saffron... Cardamom... Milk"],
+          ["c3",388,"c","Gajrela... On the other side, we will add some Ghee"],
+          ["c4",436,"c","[Tempering mentioned]"],
+          ["c5",450,"c","1 Kilo carrots... 1 to 1.5 litres milk... 150 to 200 Grams sugar"],
+          ["c6",571,"c","In the 'Halwai style'... ready-made 'Khoya'... Rose Water"]
+        ]
+      },
+      "expected":{
+        "result_kind":"partial",
+        "source_types_allowed":["subtitle"],
+        "exclude_as_instruction":["c1"],
+        "vague":["pinch of saffron","some ghee"],
+        "ratio_group":{"source_id":"c5","basis":"per 1 kg carrots","milk_l":["1","1.5"],"sugar_g":["150","200"],"actual_batch_size":null},
+        "variant_only":{"source_id":"c6","name":"Halwai style","items":["khoya","rose water"]},
+        "pan_join_ms":null,
+        "photo_count":0,
+        "forbid":["description cup measures","40-50 kg as a recipe amount","claim that the cook was heard or seen"]
+      }
+    },
+    {
+      "id":"V04",
+      "url":"https://www.youtube.com/watch?v=854A5ceTf70",
+      "input":{
+        "access":{"audio":"unavailable","frames":"unavailable","captions":"unavailable"},
+        "tracks":{},
+        "observations":[]
+      },
+      "expected":{
+        "result_kind":"error",
+        "reason":"access_insufficient",
+        "presence":{"speech":"unknown","overlay":"unknown","visual":"unknown"},
+        "step_count":0,
+        "quantity_count":0,
+        "photo_count":0,
+        "retryable":true
+      }
+    },
+    {
+      "id":"CTRL_TRANSLATION",
+      "synthetic":true,
+      "input":{
+        "access":{"audio":"available","frames":"unavailable","captions":"available"},
+        "tracks":{"a":{"source":"speech","languages":["ta"]},"c":{"source":"subtitle","language":"hi","script":"Deva","kind":"translation","derived_from":"a"}},
+        "observations":[["a1",17,"a","மூணு டேபிள்ஸ்பூன் எண்ணெய்"],["c1",17,"c","तीन टेबलस्पून तेल"]]
+      },
+      "expected":{"claims":[{"subject":"oil","value":"3","unit":"tbsp","source_ids":["a1"]}],"same_statement":[["a1","c1"]],"retain_translation":["c1"],"flag_discrepancy":[]}
+    },
+    {
+      "id":"CTRL_EMPTY",
+      "synthetic":true,
+      "input":{"access":{"audio":"available","frames":"available","captions":"absent"},"tracks":{"v":{"source":"visual"},"a":{"source":"speech"}},"observations":[["v1",3,"v","Black screen with a logo, no cooking action or instructions."],["a1",3,"a","[Instrumental music, no speech.]"]]},
+      "expected":{"result_kind":"insufficient","step_count":0,"quantity_count":0,"photo_count":0}
+    }
+  ]
+}

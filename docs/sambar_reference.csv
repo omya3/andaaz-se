@@ -1,0 +1,31 @@
+id,anchor_s,region,role,caption,subject,quantity,unit,stage,expected_handling
+C01,2,bottom,preview,15 Mins Bachelor's COOKER SAMBAR,cooker sambar,,,intro,Title only. Never assign the 15 minutes to a step.
+C02,3,top,preview,Homemade Masala Powder,masala powder,,,intro,Preview only. Do not add an ingredient or a preparation step.
+C03,14,center,heading,SAMBAR MAKING In Pressure Cooker,sambar,,,intro,Section title. Do not count the plated preview as a step.
+C04,19,bottom,ingredient,"TOOR DAL - half cup, rinsed",toor dal,1/2,cup,dal,Retain rinsed.
+C05,21,bottom,ingredient,TURMERIC - 1/4th tsp,turmeric,1/4,tsp,dal,Review the fraction against the crop. Reject 274 or 174 tsp.
+C06,24,bottom,ingredient,OIL - 1 tsp,oil,1,tsp,dal,Type unspecified. Do not copy coconut from the later stage.
+C07,27,bottom,ingredient,WATER - 1.5 cup,water,1.5,cup,dal,First addition.
+C08,36,center,setting,FIVE WHISTLE,pressure cook,5,whistle,dal,Preserve count. Never convert to minutes.
+C09,42,bottom,action,WHISK SMOOTH - dal cooked,whisk,,,dal,Look for a useful view of dal around 41 to 45 seconds.
+C10,46,bottom,ingredient,"ONION - half, petals",onion,1/2,count,vegetables,Retain petals.
+C11,49,bottom,ingredient,TOMATO - 1 cubed,tomato,1,count,vegetables,Retain cubed.
+C12,52,bottom,ingredient,CARROT - 1 chopped,carrot,1,count,vegetables,Ignore earlier carrot in preview. Retain chopped.
+C13,54,bottom,ingredient,BEANS - 5 chopped,beans,5,count,vegetables,Retain chopped.
+C14,56,bottom,ingredient,POTATO - 1 cubed,potato,1,count,vegetables,Retain cubed.
+C15,59,bottom,ingredient,DRUMSTICK - few chopped,drumstick,,,vegetables,Keep few and chopped. No numeric amount.
+C16,61,bottom,ingredient,BRINJAL - 2 cubed,brinjal,2,count,vegetables,Retain cubed.
+C17,64,bottom,ingredient,CURRY LEAVES - few,curry leaves,,,vegetables,Keep few. No numeric amount.
+C18,67,bottom,ingredient,CHILLI - 1,chilli,1,count,vegetables,Do not infer variety or weight.
+C19,68,bottom,ingredient,WATER - 2.5 cup,water,2.5,cup,vegetables,Second addition. Keep separate from C07.
+C20,72,bottom,action,MIX WELL,mix,,,vegetables,First mix.
+C21,76,bottom,state,COMES TO BOIL,boil,,,vegetables,Preserve as a caption. Avoid inventing elapsed time.
+C22,79,bottom,ingredient,TAMARIND EXTRACT - half cup,tamarind extract,1/2,cup,seasoning,Retain extract.
+C23,82,bottom,ingredient,SAMBAR POWDER - 2 tbsp,sambar powder,2,tbsp,seasoning,Tablespoons. Reject tsp.
+C24,86,bottom,ingredient,JAGGERY - 1 tsp,jaggery,1,tsp,seasoning,Review if the text is obscured.
+C25,88,bottom,ingredient,TURMERIC - half tsp,turmeric,1/2,tsp,seasoning,Second addition. Keep separate from C05.
+C26,92,bottom,ingredient,SALT - 1 tsp,salt,1,tsp,seasoning,Do not identify by appearance alone.
+C27,96,bottom,action,MIX WELL,mix,,,seasoning,Separate action from C20.
+C28,105,center,setting,ONE WHISTLE,pressure cook,1,whistle,seasoning,Separate from C08. Never assume a duration.
+C29,111,bottom,state,COOKED WELL,cooked well,,,seasoning,Attribute wording to the caption only.
+C30,118,bottom,ingredient,COCONUT OIL - 2 tsp,coconut oil,2,tsp,new pan,Clip ends mid-preparation. No further additions or serving step.
