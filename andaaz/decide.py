@@ -42,12 +42,20 @@ from .models import Alternative, Claim, Evidence
 # language. One frame's worth of these is not enough to publish from.
 PIXEL_SOURCES = {"overlay", "visual"}
 
-# Flags that mean "we read something and are not sure we read it right".
-# They come from three different readers and all mean the same thing here.
+# Flags that describe the reading itself and that nothing can make up for.
+# A fraction that may have been lost is lost however many frames agree.
 SHAKY_FLAGS = {
-    "low_confidence", "number_unconfirmed", "shaky_numbers", "model_unsure",
     "single_frame", "implausible_value", "possible_fraction_loss",
 }
+
+# Flags that mean the reader was unsure of what it was looking at. These are
+# answered by corroboration and not by the reader's own opinion: three frames
+# that independently produced "JAGGERY - 1 tsp" have settled it, whatever
+# Tesseract thought of the character shapes, and Tesseract being 97% certain
+# of "174 tsp" settled nothing. Where there is no second frame to ask - a
+# sentence heard once - they are all the information there is, and they gate.
+CONFIDENCE_FLAGS = {"low_confidence", "shaky_numbers", "model_unsure",
+                    "reported_paraphrase"}
 
 # Not the same thing. "Frames disagreed" is a reason to keep the other
 # readings where the cook can see them; it is not a reason to withhold a
@@ -91,18 +99,31 @@ class Reading:
             "automatic", "translation", "dubbed")
 
     @property
+    def from_frames(self) -> bool:
+        """Was this read off pixels, by something that counted frames?
+
+        A record that names no frame was not produced that way - a reviewer
+        typed it, or a subtitle file carried it - and counting frames for it
+        would be counting something that does not exist.
+        """
+        return bool(self.evidence.source in PIXEL_SOURCES
+                    and self.evidence.frame_ids)
+
+    @property
+    def corroborated(self) -> bool:
+        return self.evidence.numeric_support >= FRAMES_TO_PUBLISH
+
+    @property
     def shaky(self) -> list[str]:
         """Why this reading cannot stand on its own, if it cannot."""
-        reasons = [f for f in self.evidence.quality_flags if f in SHAKY_FLAGS]
-        reasons += [f for f in self.amount.flags if f in SHAKY_FLAGS]
-        # Corroboration across frames, for readings that came from frames.
-        # A record that names no frame was not produced by looking at
-        # pixels - a reviewer typed it, or a subtitle file carried it - and
-        # counting frames for it would be counting something that does not
-        # exist.
-        if self.evidence.source in PIXEL_SOURCES and self.evidence.frame_ids \
-                and self.evidence.numeric_support < FRAMES_TO_PUBLISH:
+        flags = set(self.evidence.quality_flags) | set(self.amount.flags)
+        reasons = sorted(flags & SHAKY_FLAGS)
+        if self.from_frames and not self.corroborated:
             reasons.append("number_unconfirmed")
+        if not (self.from_frames and self.corroborated):
+            reasons += sorted(flags & CONFIDENCE_FLAGS)
+            if "number_unconfirmed" in flags and "number_unconfirmed" not in reasons:
+                reasons.append("number_unconfirmed")
         return list(dict.fromkeys(reasons))
 
 
