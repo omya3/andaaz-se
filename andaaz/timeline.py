@@ -241,6 +241,13 @@ def build_events(evidence: list[Evidence],
             events.append(event)
 
         elif item.role in ("action", "state", "setting"):
+            repeat = _same_moment(events, item, stage)
+            if repeat is not None:
+                # Two frames of one caption card, or two readers of it. One
+                # instruction, cited twice.
+                repeat.evidence_ids.append(item.id)
+                repeat.end_ms = max(repeat.end_ms or 0, item.end_ms or 0)
+                continue
             claim = None
             if item.role == "setting":
                 parsed = Q.parse(item.raw)
@@ -264,6 +271,31 @@ def build_events(evidence: list[Evidence],
     return events
 
 
+def _same_moment(events: list[Event], item: Evidence, stage: int) -> Event | None:
+    """Is this instruction one we already have?
+
+    The same "FIVE WHISTLE" card read by Tesseract and by a model, or caught
+    in two sampled frames, is one instruction. Counting it twice would put
+    two pressure stages in a recipe that has one.
+    """
+    from difflib import SequenceMatcher
+
+    when = item.start_ms or 0
+    for event in reversed(events):
+        if event.stage not in (f"stage {stage}", f"stage {stage - 1}"):
+            continue
+        if event.uses:
+            continue
+        gap = abs(when - (event.start_ms or 0))
+        if gap > SAME_ADDITION_MS:
+            continue
+        left = L.fold_punctuation(event.action).lower()
+        right = L.fold_punctuation(item.raw).lower()
+        if SequenceMatcher(None, left, right).ratio() >= 0.7:
+            return event
+    return None
+
+
 def _same_addition(events: list[Event], name: str, item: Evidence,
                    stage: int) -> Event | None:
     for event in reversed(events):
@@ -278,6 +310,56 @@ def _same_addition(events: list[Event], name: str, item: Evidence,
         # addition and it keeps its own event.
         return None
     return None
+
+
+VIEW_WINDOW_MS = 2500
+
+
+def attach_views(events: list[Event], evidence: list[Evidence]) -> None:
+    """Hang what the camera showed on the step it belongs to.
+
+    These do not become steps of their own. A description every two seconds
+    would bury the recipe in sixty near-identical observations; attached to
+    the step they describe, the same text tells a reader what the pan should
+    look like at that moment.
+
+    A view supports an action. It never supplies a name or a number - that
+    line is enforced in validate.py, not here.
+    """
+    views = [e for e in evidence if e.source == "visual" and e.time_ms is not None]
+    if not views or not events:
+        return
+    for view in views:
+        when = view.time_ms
+        inside = [e for e in events
+                  if (e.start_ms or 0) - VIEW_WINDOW_MS <= when
+                  <= (e.end_ms or e.start_ms or 0) + VIEW_WINDOW_MS]
+        if not inside:
+            continue
+        closest = min(inside, key=lambda e: abs((e.start_ms or 0) - when))
+        if view.id not in closest.evidence_ids:
+            closest.evidence_ids.append(view.id)
+
+
+def best_view_time(event: Event, evidence: list[Evidence]) -> Optional[int]:
+    """When to grab the photo for this step, given what the model described.
+
+    Prefer a moment something is visibly happening over the arithmetic
+    midpoint of a caption. A frame the model described as a person doing
+    something is a better picture of a step than whatever the middle of the
+    caption happened to land on.
+    """
+    middle = int(((event.start_ms or 0)
+                  + (event.end_ms or event.start_ms or 0)) / 2)
+    nearby = [
+        e for e in evidence
+        if e.source == "visual" and e.time_ms is not None
+        and abs(e.time_ms - middle) <= CHECKPOINT_WINDOW_MS
+        and L.has_any_word(e.raw, L.ACTION_WORDS) is not None
+    ]
+    if not nearby:
+        return None
+    return min(nearby, key=lambda e: abs(e.time_ms - middle)).time_ms
 
 
 def questions_for(events: list[Event], evidence: list[Evidence],

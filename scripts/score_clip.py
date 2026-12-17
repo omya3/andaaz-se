@@ -150,6 +150,11 @@ def score(run, rows: list[dict]) -> dict:
                                  if "needs_view" in e.order_flags)}
 
     # 7. the repeats that a name-based merge would have destroyed
+    report["settings"] = [
+        {"at": round((e.start_ms or 0) / 1000, 1), "action": e.action,
+         "value": p.value, "unit": p.unit}
+        for e in run.events for p in e.parameters if p.kind == "setting"
+    ]
     report["repeats"] = {
         name: [
             {"stage": e.stage, "at": round((e.start_ms or 0) / 1000, 1),
@@ -229,10 +234,13 @@ def main() -> int:
     parser.add_argument("reference", type=Path, nargs="?",
                         default=Path("docs/sambar_reference.csv"))
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--cloud", action="store_true",
+                        help="also use the configured AWS branches (billed)")
     args = parser.parse_args()
 
-    run = pipeline.preview(args.video,
-                           on_progress=lambda m: print(f"  · {m}", file=sys.stderr))
+    run = pipeline.preview(
+        args.video, allow_cloud=args.cloud,
+        on_progress=lambda m: print(f"  · {m}", file=sys.stderr))
     result = score(run, load_reference(args.reference))
 
     if args.json:
@@ -262,6 +270,15 @@ def main() -> int:
                               f"{checkpoints['steps_wanting_one']} steps")
     line("Preview leaked in", result["preview_leaked_into_steps"] or "none")
     line("Result", f"{result['result_kind']} - {result['reason']}")
+    if run.usage.get("bedrock_calls"):
+        line("AWS used", f"{run.usage['bedrock_calls']} Bedrock calls, "
+                         f"{run.usage['images_sent']} images, "
+                         f"{run.usage['input_tokens']:,} in / "
+                         f"{run.usage['output_tokens']:,} out tokens")
+
+    print("\nPressure stages found:")
+    for item in result["settings"] or [{"at": 0, "value": "none", "unit": ""}]:
+        print(f"    {item['at']:6.1f}s  {item['value']} {item['unit'] or ''}")
 
     print("\nRepeated ingredients, kept apart:")
     for name, rows in result["repeats"].items():

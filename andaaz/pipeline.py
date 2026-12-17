@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import captions, config, media
-from . import timeline
+from . import timeline, validate, vision
 from .models import BranchStatus, Evidence, Run
 
 Progress = Callable[[str], None]
@@ -131,13 +131,11 @@ def preview(video: Path, on_progress: Progress = _noop,
                 "failed", str(exc)[:160], retryable=True)
 
     # --- B2. text burned into the picture ---------------------------------
-    if not caps["ocr"]:
-        run.branches["overlay"] = BranchStatus(
-            "unavailable", caps["ocr"].reason, retryable=False)
-        run.presence["overlay"] = "unknown"
-    else:
-        if caps["ocr"].reason:
-            run.warnings.append(caps["ocr"].reason)
+    # One decode, shared by every reader that needs pictures. Decoding twice
+    # would also mean two sets of frame ids for the same moments, and an id
+    # that means two things is worse than no id.
+    frames: list[media.Frame] = []
+    if caps["ffmpeg"]:
         on_progress("Decoding frames")
         frames = media.decode_frames(video, workdir / "frames",
                                      fps=config.SCAN_FPS,
@@ -145,6 +143,14 @@ def preview(video: Path, on_progress: Progress = _noop,
         run.coverage["frames_decoded"] = len(frames)
         run.coverage["frame_interval_ms"] = int(1000 / config.SCAN_FPS)
         run.coverage["frame_times"] = "approximate: fixed sampling interval"
+
+    if not caps["ocr"]:
+        run.branches["overlay"] = BranchStatus(
+            "unavailable", caps["ocr"].reason, retryable=False)
+        run.presence["overlay"] = "unknown"
+    else:
+        if caps["ocr"].reason:
+            run.warnings.append(caps["ocr"].reason)
         try:
             language = captions.language_arg(config.OCR_LANGUAGES)
             readings = captions.read_frames(frames, lang=language,
@@ -193,19 +199,68 @@ def preview(video: Path, on_progress: Progress = _noop,
         run.presence["speech"] = "unknown"
 
     # --- D. looking at the food -------------------------------------------
-    run.branches["vision"] = BranchStatus(
-        "skipped" if not allow_cloud else "unavailable",
-        "local preview: no images were sent" if not allow_cloud
-        else caps["vision"].reason, retryable=True)
-    run.presence["visual"] = "unknown"
+    if not allow_cloud:
+        run.branches["vision"] = BranchStatus(
+            "skipped", "local preview: no images were sent", retryable=True)
+        run.presence["visual"] = "unknown"
+    elif not caps["vision"]:
+        run.branches["vision"] = BranchStatus(
+            "unavailable", caps["vision"].reason, retryable=True)
+        run.presence["visual"] = "unknown"
+    elif not frames:
+        run.branches["vision"] = BranchStatus(
+            "skipped", "no frames were decoded to look at", retryable=True)
+        run.presence["visual"] = "unknown"
+    else:
+        # Look where the other readers struggled, as well as on the clock.
+        uncertain = [e.anchor_ms for e in evidence
+                     if e.source == "overlay" and e.anchor_ms is not None
+                     and {"number_unconfirmed", "low_confidence"}
+                     & set(e.quality_flags)]
+        windows = vision.plan_windows(frames, run.duration_ms or 0,
+                                      extra_times_ms=uncertain)
+        budget = vision.Budget()
+        try:
+            seen, notes = vision.look(windows, budget, on_progress=on_progress)
+            found = vision.to_evidence(seen, frames)
+            found = _fold_rereads(found, evidence, competing)
+            evidence.extend(found)
+            run.warnings.extend(notes)
+            run.usage.update(budget.as_dict())
+            run.coverage["windows_looked_at"] = budget.calls_made
+            run.coverage["windows_planned"] = len(windows)
+            if not windows[0].dense if windows else False:
+                run.warnings.append(
+                    "a long clip was sampled thinly; detail between the "
+                    "sampled moments was not examined")
+            run.branches["vision"] = BranchStatus(
+                "ok" if found else "empty",
+                f"{len(found)} observations from {budget.calls_made} calls"
+                if found else "the model looked and reported nothing usable")
+            run.presence["visual"] = "present" if found else "absent"
+        except Exception as exc:
+            run.branches["vision"] = BranchStatus(
+                "failed", f"{type(exc).__name__}: {str(exc)[:140]}",
+                retryable=True)
+            run.presence["visual"] = "unknown"
 
     # --- E. assemble -------------------------------------------------------
     on_progress("Matching the steps")
     run.evidence = sorted(evidence, key=lambda e: (e.time_ms or 0, e.id))
     run.events = timeline.build_events(run.evidence, competing)
+    timeline.attach_views(run.events, run.evidence)
     run.questions = timeline.questions_for(run.events, run.evidence)
 
     _collect_photos(run, video, workdir, on_progress)
+
+    # Last gate. Anything published that its own sources do not contain is
+    # taken back here, whichever branch produced it.
+    problems = validate.check(run, apply_fixes=True)
+    run.coverage["validation"] = validate.summary(problems)
+    for problem in problems:
+        if problem.severity == "degrade":
+            run.warnings.append(f"withdrawn - {problem.where}: {problem.what}")
+    run.questions = timeline.questions_for(run.events, run.evidence)
 
     run.result_kind, run.reason = timeline.classify_result(
         run.events, run.evidence, run.duration_ms)
@@ -235,7 +290,10 @@ def _collect_photos(run: Run, video: Path, workdir: Path,
     for event in run.events:
         if "needs_view" not in event.order_flags:
             continue
-        middle = int(((event.start_ms or 0) + (event.end_ms or event.start_ms or 0)) / 2)
+        middle = timeline.best_view_time(event, run.evidence)
+        if middle is None:
+            middle = int(((event.start_ms or 0)
+                          + (event.end_ms or event.start_ms or 0)) / 2)
         frame_id = f"cp_{event.id}"
         dest = folder / f"{frame_id}.jpg"
         try:
@@ -275,3 +333,51 @@ def _save(run: Run, workdir: Path) -> None:
 def run(video: Path, on_progress: Progress = _noop) -> Run:
     """The full pass, with whatever cloud branches are actually configured."""
     return preview(video, on_progress=on_progress, allow_cloud=True)
+
+
+def _fold_rereads(found: list[Evidence], already: list[Evidence],
+                  competing: dict[str, list[str]]) -> list[Evidence]:
+    """A model reading a caption we already read is not a second witness.
+
+    It is the same printed words read again, so it cannot corroborate them -
+    that would let one caption vouch for itself, which is the exact test a
+    disputed number has to pass.
+
+    It is not worthless either. Where our own reader was unsure, a second
+    reading of the same pixels is a candidate worth putting to the cook. So
+    the duplicate is folded into that caption's competing readings and ends
+    up among the choices in the question, rather than being published or
+    thrown away.
+    """
+    from difflib import SequenceMatcher
+
+    from . import lexicon as L
+
+    kept: list[Evidence] = []
+    for record in found:
+        if record.source != "overlay":
+            kept.append(record)
+            continue
+        duplicate = False
+        for seen in already:
+            if seen.source != "overlay":
+                continue
+            overlap = (record.start_ms or 0) <= (seen.end_ms or 0) and \
+                (seen.start_ms or 0) <= (record.end_ms or 0)
+            if not overlap:
+                continue
+            similarity = SequenceMatcher(
+                None, L.fold_punctuation(record.raw).lower(),
+                L.fold_punctuation(seen.raw).lower()).ratio()
+            if similarity >= 0.6:
+                if "also_read_by_model" not in seen.quality_flags:
+                    seen.quality_flags.append("also_read_by_model")
+                if record.raw.strip() and record.raw != seen.raw:
+                    options = competing.setdefault(seen.id, [])
+                    if record.raw not in options:
+                        options.append(record.raw)
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(record)
+    return kept

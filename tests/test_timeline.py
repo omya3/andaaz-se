@@ -210,3 +210,37 @@ def test_two_genuinely_different_ingredients_are_never_merged():
     ]
     events = build(pair)
     assert {u.name for e in events for u in e.uses} == {"water", "tomato"}
+
+
+def test_one_caption_read_by_two_readers_is_one_instruction():
+    """Tesseract and a model reading the same whistle card: one stage, not two."""
+    twice = [
+        overlay("o1", 16000, "TOOR DAL - half cup", "ingredient"),
+        overlay("m1", 35000, "FIVE WHISTLE", "setting"),
+        overlay("m2", 37000, "FIVE WHISTLE", "setting"),
+        overlay("o2", 46000, "ONION - half, petals", "ingredient_mention"),
+        overlay("m3", 105000, "ONE WHISTLE", "setting"),
+    ]
+    events = build(twice)
+    settings = [p for e in events for p in e.parameters if p.kind == "setting"]
+    assert [(s.value, s.unit) for s in settings] == [("5", "whistle"),
+                                                     ("1", "whistle")]
+    whistle = next(e for e in events if "FIVE" in e.action)
+    assert sorted(whistle.evidence_ids) == ["m1", "m2"]
+
+
+def test_a_view_is_hung_on_the_step_it_describes_not_made_into_one():
+    from andaaz.models import Evidence
+    records = [
+        overlay("o1", 26000, "WATER - 1.5 cup", "ingredient"),
+        Evidence(id="v1", source="visual", anchor_ms=27000, role="visual",
+                 raw="A person is pouring water into a pot.",
+                 reader="bedrock:test"),
+    ]
+    events = timeline.build_events(records)
+    timeline.attach_views(events, records)
+    assert len(events) == 1
+    assert "v1" in events[0].evidence_ids
+    # The view supports the action; it supplies no number.
+    assert events[0].uses[0].amount.value == "1.5"
+    assert events[0].uses[0].amount.evidence_ids == ["o1"]

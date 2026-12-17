@@ -46,6 +46,10 @@ st.markdown("""
   .cue  {background:#eff6ff; border-left:3px solid #3b82f6; color:#1e3a8a;
          padding:0.55rem 0.85rem; border-radius:0 6px 6px 0; margin:0.4rem 0;}
   .cue b {color:#1e3a8a;}
+  .view {background:#f0fdf4; border-left:3px solid #22c55e; color:#14532d;
+         padding:0.5rem 0.85rem; border-radius:0 6px 6px 0; margin:0.35rem 0;
+         font-size:0.9rem;}
+  .view b {color:#14532d;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -229,10 +233,24 @@ def render(run: Run) -> None:
                 f'{esc(parameter.unit)}</b>. {esc(parameter.note)}</div>',
                 unsafe_allow_html=True,
             )
+        for description in _views(run, event):
+            st.markdown(
+                f'<div class="view"><b>The video shows</b> &mdash; '
+                f'{esc(description)}</div>',
+                unsafe_allow_html=True,
+            )
         path = run.photos.get(event.checkpoint_frame_id or "")
         if path and Path(path).exists():
             st.image(path, width=420,
                      caption=f"the pan at {clock(event.start_ms)}")
+
+    if run.usage.get("bedrock_calls"):
+        st.caption(
+            f"Amazon Bedrock looked at {run.usage['images_sent']} frames "
+            f"across {run.usage['bedrock_calls']} calls "
+            f"({run.usage['input_tokens']:,} input tokens). "
+            f"Everything else was read on this machine."
+        )
 
     with st.expander("What was read, and what was not"):
         for name, branch in run.branches.items():
@@ -249,6 +267,20 @@ def render(run: Run) -> None:
         json.dumps(_sanitised(run), indent=2, ensure_ascii=False),
         file_name="andaaz-recipe.json", mime="application/json",
     )
+
+
+def _views(run: Run, event) -> list[str]:
+    """What a reader was told was visible here, in the model's own words.
+
+    Shown separately from the instruction, and never merged into it: a
+    description of a pan is an observation, and the step is a claim.
+    """
+    seen = []
+    for source_id in event.evidence_ids:
+        record = run.by_id(source_id)
+        if record and record.source == "visual" and record.raw not in seen:
+            seen.append(record.raw)
+    return seen[:2]
 
 
 def _original(run: Run, claim) -> str:
