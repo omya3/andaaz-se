@@ -18,17 +18,29 @@ OUT = ROOT / "PROJECT_DUMP.md"
 
 # Dependency order: foundations first, so a reader meets each name before use.
 FILES = [
-    ("andaaz/config.py", "Settings loaded from .env"),
+    ("andaaz/config.py", "Settings, and a capability check per branch"),
     ("andaaz/models.py", "The data shapes. The honesty lives here."),
-    ("andaaz/media.py", "ffmpeg: audio extraction and frame grabs"),
-    ("andaaz/transcribe.py", "S3 upload + Amazon Transcribe"),
-    ("andaaz/extract.py", "Amazon Bedrock: transcript to structured recipe"),
-    ("andaaz/pipeline.py", "Orchestration. The only file that knows the order."),
+    ("andaaz/lexicon.py", "Ingredient, unit and vagueness vocabulary"),
+    ("andaaz/quantities.py", "The amount grammar, and what it refuses"),
+    ("andaaz/attach.py", "Which number belongs to which ingredient"),
+    ("andaaz/media.py", "ffprobe inspection, fixed-rate decoding, subtitles"),
+    ("andaaz/captions.py", "Tesseract over prepared frames, merged into cards"),
+    ("andaaz/timeline.py", "Sections, stages, events, questions, projection"),
+    ("andaaz/reconcile.py", "The decision layer, with no media in it"),
+    ("andaaz/transcribe.py", "S3 upload + Amazon Transcribe (not yet rewired)"),
+    ("andaaz/extract.py", "Amazon Bedrock text call (not yet rewired)"),
+    ("andaaz/pipeline.py", "Branches that fail independently"),
     ("andaaz/fixtures/mock.py", "Canned data so UI work needs no AWS"),
     ("app.py", "Streamlit front end"),
+    ("scripts/score_clip.py", "Measures a run against a hand-marked reference"),
     ("scripts/setup_aws.py", "Creates the bucket, writes .env"),
-    ("scripts/smoke_test.py", "Preflight checks and a single-video run"),
+    ("scripts/smoke_test.py", "Preflight checks, offline and cloud"),
     ("scripts/make_clip.py", "Cuts short test clips"),
+    ("tests/conftest.py", "Shared setup: sockets are blocked in every test"),
+    ("tests/test_quantities.py", "The amount grammar"),
+    ("tests/test_timeline.py", "Assembly rules, on synthetic evidence"),
+    ("tests/test_reconcile.py", "The six reconciliation cases"),
+    ("tests/test_media.py", "Real files, including the silent pour pair"),
 ]
 
 NEVER = {".env", "credentials", "secrets.toml"}
