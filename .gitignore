@@ -8,3 +8,4 @@ samples/*
 !samples/.gitkeep
 .DS_Store
 .streamlit/secrets.toml
+.claude/

@@ -64,6 +64,29 @@ Upload → local probe, media clock and run manifest
                      draft + source previews + questions → user edits
 ```
 
+One decision function sits under the last two of those. `andaaz/decide.py`
+answers "may this be published", and `timeline` (live assembly), `reconcile`
+(review fixtures) and `validate` (the last gate) all call it. Nothing else
+decides. There were two implementations of this once, they disagreed, and
+only one of them was tested - see `docs/ACCURACY_REPORT.md`.
+
+Its rules, in order of how much they matter:
+
+1. A number is published only when a source *stated* it. A model describing
+   a picture is an observation, never a measurement.
+2. Two records of one statement are one witness. An automatic caption, a
+   second OCR pass over the same pixels and a translation all carry their
+   parent's lineage and cannot corroborate it.
+3. Shaky readings do not publish, and what makes a reading shaky depends on
+   who read it. Pixels need corroboration across frames; a clean sentence
+   heard once does not, because there is no second frame to ask. There is no
+   universal two-source rule - one would discard every speech-only and every
+   text-only recipe.
+4. Independent witnesses that disagree produce a conflict, not a winner.
+   Which reading arrived first is not evidence.
+5. Nothing is converted across a boundary nobody stated. A spoon may be
+   refined into a teaspoon by a source that says so; never the reverse.
+
 The branches are independent. A sequential implementation is fine. Start the optional speech job, do local work while waiting, then collect its result. The frame scan and subtitle extraction must run even when speech is present. Sample visual actions away from spoken cues too. Keep `pipeline.py` responsible for orchestration.
 
 ### A. Inspect and align the media

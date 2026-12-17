@@ -196,6 +196,12 @@ def _gather(ordered: list[Evidence], stage_of: dict[str, int],
         stage = stage_of[item.id]
         mentions, leftover = attach(item.raw)
         reads = competing.get(item.id, [])
+        if mentions and _about_not_added(item, mentions):
+            # "WHISK SMOOTH - dal cooked" names the dal and adds none of it.
+            # Something being done to an ingredient already in the pan is an
+            # instruction, and turning it into a second addition would put
+            # the dal in the recipe twice.
+            mentions = []
         slot = (_addition_slot(slots, mentions, item, stage) if mentions
                 else _instruction_slot(slots, item, stage))
         slot.note_record(item)
@@ -231,6 +237,21 @@ def _gather(ordered: list[Evidence], stage_of: dict[str, int],
                 D.Reading(evidence=item, amount=amount, subject=amount.kind,
                           competing=reads))
     return slots, excluded
+
+
+def _about_not_added(item: Evidence, mentions) -> bool:
+    """Is this an instruction about an ingredient rather than an addition?
+
+    The test is an amount. A caption that names an ingredient and says how
+    much of it is an addition; one that names an ingredient, carries a verb
+    and states no amount is something being done to what is already there.
+    """
+    if any(m.amount is not None and (m.amount.is_numeric
+                                     or m.amount.status == "vague")
+           for m in mentions):
+        return False
+    return bool(L.has_any_verb(item.raw, L.ACTION_WORDS)
+                or L.has_any_word(item.raw, L.STATE_WORDS))
 
 
 def _new_slot(slots: list[_Slot], kind: str, item: Evidence,
@@ -367,14 +388,17 @@ def instruction_for(event: Event) -> str:
         return _phrase(event)
     allowed, superseded = _settled(event)
     base = _safe_text(event.quote, allowed, superseded)
+    already = {(D.shown(a), a.unit) for a in Q.scan(base)}
     extras = []
     for parameter in event.parameters:
         if not parameter.is_published:
             continue
-        rendered = _rendered(parameter)
-        if re.search(rf"(?<!\d){re.escape(rendered.split()[0])}(?!\d)", base):
+        shown = "-".join(parameter.range) if parameter.range else parameter.value
+        if (shown, parameter.unit) in already:
+            # The card already says it, in its own words. "FIVE WHISTLE
+            # (5 whistle)" is the same fact twice.
             continue
-        extras.append(rendered)
+        extras.append(_rendered(parameter))
     if extras:
         base = f"{base} ({', '.join(extras)})".strip()
     return base or "step"

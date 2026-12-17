@@ -290,3 +290,30 @@ def test_a_word_the_reader_mangled_is_offered_and_never_published():
         [("1/2", "tsp")]
     assert "naif" in turmeric.amount.alternatives[0].raw
     assert "1/2" not in all_text(run)
+
+
+def test_doing_something_to_an_ingredient_is_not_adding_it_again():
+    run = assemble([
+        record("o1", "TOOR DAL - half cup, rinsed", role="ingredient",
+               at=16_000, numeric_support=4),
+        record("o2", "WHISK SMOOTH - dal cooked", role="action", at=40_000,
+               numeric_support=4),
+    ])
+    dals = [u for e in run.events for u in e.uses if "dal" in u.name]
+    assert len(dals) == 1, "the dal went in once and was whisked once"
+    assert dals[0].amount.value == "1/2"
+    whisk = next(e for e in run.events if "o2" in e.evidence_ids)
+    assert not whisk.uses, "whisking what is already in the pan adds nothing"
+
+
+def test_a_published_count_is_not_printed_twice():
+    run = assemble([
+        record("o1", "DAL - 1 cup", role="ingredient", at=10_000,
+               numeric_support=3),
+        record("o2", "FIVE WHISTLE", role="setting", at=35_000,
+               numeric_support=4),
+    ])
+    stage = next(e for e in run.events if "o2" in e.evidence_ids)
+    assert stage.action.lower().count("whistle") == 1, (
+        f"the card already says it: {stage.action!r}")
+    assert ("setting", "5") in published(run)

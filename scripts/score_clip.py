@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from andaaz import lexicon as L  # noqa: E402
 from andaaz import pipeline, timeline  # noqa: E402
 from andaaz.models import Alternative  # noqa: E402
-from andaaz.quantities import parse  # noqa: E402
+from andaaz.quantities import parse, scan  # noqa: E402
 
 # How far a caption may lead or lag the moment it describes. From
 # docs/ACCEPTANCE.md: inside the interval, or within 1.5 s of its nearest end.
@@ -142,6 +142,31 @@ def same_amount(guess: Guess, truth: Truth) -> bool:
         return False
     want_unit = (L.find_unit(truth.unit)[0] or "count") if truth.unit else "count"
     return (guess.unit or "count") == want_unit
+
+
+def holds(raw: str, claim) -> bool:
+    """Does this source text carry this number, with this unit?
+
+    Worked out here rather than asked of the app, so that the measurement
+    is independent of the judgement being measured. The app has its own
+    opinion about this in `decide.supports`; if the two ever disagree, one
+    of them is wrong and it is worth knowing which.
+    """
+    wanted = [claim.value] if claim.value else list(claim.range or [])
+    if not wanted:
+        return True
+    numbers, units = set(), set()
+    for amount in scan(raw):
+        for piece in ([amount.value] if amount.value else list(amount.range or [])):
+            if piece:
+                numbers.add(parse(piece).value_num)
+                units.add(amount.unit)
+    if not all(parse(w).value_num in numbers for w in wanted):
+        return False
+    if claim.unit and claim.unit != "count" and units and claim.unit not in units:
+        # A spoon the cook never sized may be named by a label that does.
+        return "spoon" in units and claim.unit in ("tsp", "tbsp")
+    return True
 
 
 def in_window(guess: Guess, truth: Truth) -> bool:
@@ -295,9 +320,7 @@ def score(run, rows: list[dict], truths: list[Truth], seconds: float) -> dict:
             if not sources or not any(s for s in sources):
                 unsupported.append(f"{event.id} {claim.value}")
                 continue
-            from andaaz import decide as D
-            if any(s and D.supports(s.raw, claim.value, claim.unit, claim.range)
-                   for s in sources):
+            if any(s and holds(s.raw, claim) for s in sources):
                 traced += 1
             else:
                 unsupported.append(
