@@ -10,7 +10,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from andaaz import pipeline
+from andaaz import config, pipeline
 from andaaz.fixtures import mock
 from andaaz.models import Recipe
 
@@ -124,9 +124,19 @@ with st.sidebar:
     if st.button("Load demo recipe"):
         st.session_state["recipe"] = mock.recipe()
 
+_gaps = config.missing()
+if _gaps:
+    st.warning(
+        f"**AWS isn't configured yet** — missing `{'`, `'.join(_gaps)}`. "
+        "Uploads will fail until it is. Run `aws configure`, then "
+        "`python scripts/setup_aws.py`.\n\n"
+        "Demo mode in the sidebar works without any of this."
+    )
+
 uploaded = st.file_uploader(
     "Upload a recording of someone cooking and talking",
     type=["mp4", "mov", "m4v", "mkv"],
+    disabled=bool(_gaps),
 )
 
 if uploaded and st.button("Make the recipe", type="primary"):

@@ -52,3 +52,25 @@ def extract_frame(video: Path, t_seconds: float, dest: Path) -> Path:
         check=True, capture_output=True,
     )
     return dest
+
+
+def make_clip(video: Path, dest: Path, start: float = 0.0,
+              duration: float = 120.0, shrink: bool = True) -> Path:
+    """Cut a short, smaller test clip.
+
+    Transcribe bills by the minute and uploads take time, so iterate on a
+    two minute cut rather than the whole video. `shrink` drops it to 720p,
+    which is plenty for pulling checkpoint frames.
+    """
+    _require_ffmpeg()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y", "-ss", f"{start:.2f}", "-i", str(video),
+           "-t", f"{duration:.2f}"]
+    if shrink:
+        cmd += ["-vf", "scale=-2:720", "-c:v", "libx264", "-crf", "26",
+                "-preset", "veryfast"]
+    else:
+        cmd += ["-c:v", "copy"]
+    cmd += ["-c:a", "aac", "-b:a", "128k", str(dest)]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return dest

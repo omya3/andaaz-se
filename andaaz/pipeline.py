@@ -15,6 +15,15 @@ def _noop(msg: str) -> None:
 
 
 def run(video: Path, on_progress: Progress = _noop) -> Recipe:
+    # Check config BEFORE doing slow work. Extracting audio from a 150 MB
+    # video and only then discovering the bucket is unset wastes a minute.
+    gaps = config.missing()
+    if gaps:
+        raise RuntimeError(
+            f"Not configured yet: {', '.join(gaps)}. Run `aws configure`, then "
+            f"`python scripts/setup_aws.py`."
+        )
+
     run_id = uuid.uuid4().hex[:8]
     workdir = config.OUT_DIR / run_id
     workdir.mkdir(parents=True, exist_ok=True)
