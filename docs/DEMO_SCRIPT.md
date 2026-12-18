@@ -211,6 +211,10 @@ demo".
 Capture each of these as a still or a short take, so editing does not depend
 on the app behaving on the day.
 
+**A, B and C were re-verified in the app on 18 Dec and are recordable
+today** — the exact on-screen strings are given below, so the voiceover can
+be cut against them before the pour clip exists.
+
 | State | How to reach it | Must be legible |
 |---|---|---|
 | A — ingredient list | caption clip, local mode | the `On screen` pill and the timestamp |
@@ -223,6 +227,30 @@ on the app behaving on the day.
 | H — exported JSON | **Download what we found** | identity unknown, amount null |
 
 D and E are the submission. If anything has to be cut, cut A, C or H.
+
+### Verified on-screen strings (A–C)
+
+Recorded from a live local run of the caption clip, 18 Dec:
+
+- **A** — `1/2 cup  toor dal  [On screen]  0:02`, with
+  `read as: "TOOR DAL - half cup, rinsed"` beneath it, then `rinsed`.
+  Also `1.5 cup  water  [On screen]  0:12`.
+- **B** — `At 0:06, how much turmeric?`, the crop, then
+  `read as: "TURMERIC.-174" tsp"` and two warnings:
+  *the reader was unsure of the characters* /
+  *frames of this caption disagreed about the digits*.
+  The options are **Something else** and **Leave it unknown** — there is no
+  numeric candidate here, which is the point: it would not offer 174.
+- **C** — after typing `quarter teaspoon`:
+  `1/4 tsp  turmeric  [You confirmed]  0:06`, the step becomes
+  `Add 1/4 tsp turmeric`, the count goes from
+  `6 supported · 1 read but not settled` to `7 supported`, and the original
+  `read as: "TURMERIC.-174" tsp"` is still shown underneath.
+
+The sidebar during a local run reads `— Listen (AWS) · local preview:
+nothing was uploaded` and `— Look at the food (AWS) · local preview: no
+images were sent`. Worth a half-second on screen: it shows AWS was genuinely
+off for the local half of the comparison.
 
 ## Recording notes
 
