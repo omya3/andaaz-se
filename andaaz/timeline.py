@@ -30,6 +30,30 @@ SAME_ADDITION_MS = 3000
 CHECKPOINT_WINDOW_MS = 3000
 
 
+def role_of(item: Evidence) -> str:
+    """What kind of text this record is, classifying it if nobody has.
+
+    A record can reach here with no role at all - an older saved run, a
+    reader that did not tag what it found, a hand-written test record. The
+    assembly used to treat an empty role as "fine, assemble it", which is
+    the opposite of what not knowing means: a channel watermark arrived
+    unclassified and became a recipe step, and because it occupied that
+    moment it displaced the pour the camera had actually seen.
+
+    Unknown is not a licence and it is not a death sentence either. It is a
+    question, and `tag_role` is what answers it, so an untagged record goes
+    through exactly the classification a freshly read one would.
+    """
+    from . import captions
+
+    return item.role or captions.tag_role(item.raw)
+
+
+def roles_for(evidence: list[Evidence]) -> dict[str, str]:
+    """Every record's role, resolved once for the whole assembly."""
+    return {item.id: role_of(item) for item in evidence}
+
+
 @dataclass
 class Section:
     """A stretch of the clip with one job: preview, cooking, or unknown."""
@@ -38,7 +62,8 @@ class Section:
     end_ms: int
 
 
-def sections(evidence: list[Evidence]) -> list[Section]:
+def sections(evidence: list[Evidence],
+             roles: dict[str, str] | None = None) -> list[Section]:
     """Find where the preview ends and the cooking starts.
 
     The opening of nearly every one of these videos is a title, a shot of the
@@ -46,13 +71,15 @@ def sections(evidence: list[Evidence]) -> list[Section]:
     instruction. The boundary is not a fixed number of seconds - it is the
     first moment something is actually added to a pan.
     """
+    roles = roles if roles is not None else roles_for(evidence)
     ordered = sorted(evidence, key=lambda e: e.time_ms or 0)
     first_real = None
     for item in ordered:
-        if item.role == "ingredient" and (Q.scan(item.raw) or L.is_vague(item.raw)):
+        role = roles.get(item.id, "")
+        if role == "ingredient" and (Q.scan(item.raw) or L.is_vague(item.raw)):
             first_real = item.time_ms or 0
             break
-        if item.role == "action":
+        if role == "action":
             first_real = item.time_ms or 0
             break
     if first_real is None:
@@ -70,7 +97,8 @@ def _in_preview(item: Evidence, parts: list[Section]) -> bool:
     return any(s.kind == "preview" and s.start_ms <= time < s.end_ms for s in parts)
 
 
-def assign_stages(evidence: list[Evidence], parts: list[Section]) -> dict[str, int]:
+def assign_stages(evidence: list[Evidence], parts: list[Section],
+                  roles: dict[str, str] | None = None) -> dict[str, int]:
     """Split the cooking into stages, so repeats stay separate.
 
     A stage closes when something finishes it - a whistle count, a boil, a
@@ -81,6 +109,7 @@ def assign_stages(evidence: list[Evidence], parts: list[Section]) -> dict[str, i
     Nothing here knows what dish this is. The boundaries come from the order
     of the observations themselves.
     """
+    roles = roles if roles is not None else roles_for(evidence)
     stage_of: dict[str, int] = {}
     stage = 1
     has_ingredient = False
@@ -89,9 +118,10 @@ def assign_stages(evidence: list[Evidence], parts: list[Section]) -> dict[str, i
             stage_of[item.id] = 0
             continue
         stage_of[item.id] = stage
-        if item.role == "ingredient":
+        role = roles.get(item.id, "")
+        if role == "ingredient":
             has_ingredient = True
-        elif item.role in ("setting", "state", "action") and has_ingredient:
+        elif role in ("setting", "state", "action") and has_ingredient:
             stage += 1
             has_ingredient = False
     return stage_of
@@ -164,15 +194,19 @@ class _Slot:
 
 
 # Roles that describe something happening to food. A timer on the counter,
-# a watermark and a line the cook negated ("don't add sugar") are all real
-# text that no step may be built from.
+# a channel watermark and a line the cook negated ("don't add sugar") are
+# all real text, correctly read, that no step may be built from. An empty
+# role is deliberately not in this set: an unclassified record is classified
+# first, never waved through.
 ASSEMBLED_ROLES = {"ingredient", "ingredient_mention", "action", "state",
-                   "setting", ""}
+                   "setting"}
 
 
 def _gather(ordered: list[Evidence], stage_of: dict[str, int],
-            competing: dict[str, list[str]]) -> tuple[list[_Slot], list[str]]:
+            competing: dict[str, list[str]],
+            roles: dict[str, str] | None = None) -> tuple[list[_Slot], list[str]]:
     """Sort every stated observation into the moment it belongs to."""
+    roles = roles if roles is not None else roles_for(ordered)
     slots: list[_Slot] = []
     excluded: list[str] = []
     for item in ordered:
@@ -180,7 +214,7 @@ def _gather(ordered: list[Evidence], stage_of: dict[str, int],
             continue            # the camera gets its own pass, lower down
         if stage_of.get(item.id, 0) == 0:
             continue            # preview text is a trailer, not a step
-        if item.role not in ASSEMBLED_ROLES:
+        if roles.get(item.id, "") not in ASSEMBLED_ROLES:
             excluded.append(item.id)
             continue
         if "negated" in item.quality_flags:
@@ -303,10 +337,11 @@ def build_events(evidence: list[Evidence],
                  competing: dict[str, list[str]] | None = None) -> list[Event]:
     """One event per thing that happened, in the order it happened."""
     competing = competing or {}
-    parts = sections(evidence)
-    stage_of = assign_stages(evidence, parts)
+    roles = roles_for(evidence)
+    parts = sections(evidence, roles)
+    stage_of = assign_stages(evidence, parts, roles)
     ordered = sorted(evidence, key=lambda e: (e.time_ms or 0, e.id))
-    slots, _excluded = _gather(ordered, stage_of, competing)
+    slots, _excluded = _gather(ordered, stage_of, competing, roles)
 
     events: list[Event] = []
     for index, slot in enumerate(slots, start=1):
@@ -786,10 +821,16 @@ def classify_result(events: list[Event], evidence: list[Evidence],
     we never opened.
     """
     unseen = _streams_not_examined(branches or {})
-    if not evidence:
+    # Text that is in the picture and has nothing to do with the dish is not
+    # something we found; it is something we read and set aside. A clip whose
+    # only legible text is a channel watermark has given us nothing, and
+    # calling that "here is what was legible" promises notes worth having.
+    usable = [item for item in evidence
+              if item.source == "visual" or role_of(item) in ASSEMBLED_ROLES]
+    if not usable:
         if unseen:
             return "insufficient", (
-                "nothing legible was found in what we did read, and "
+                "nothing about cooking was found in what we did read, and "
                 + _list(unseen))
         return "insufficient", "nothing legible was found in the parts we could read"
     if not events:

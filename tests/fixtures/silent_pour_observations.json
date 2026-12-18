@@ -1,0 +1,59 @@
+{
+  "note": "A real Amazon Bedrock Nova Lite response to a 2.5s silent pour clip, recorded 2026-12-17. Kept because its records carry no role, which is the shape that broke the assembly. Observations only: no paths, no ids, no credentials.",
+  "duration_ms": 2500,
+  "evidence": [
+    {
+      "id": "m1t",
+      "source": "overlay",
+      "raw": "hebbars kitchen",
+      "lineage_id": "model-card:1000",
+      "track_id": "bedrock-vision",
+      "derived_from": null,
+      "origin": "original",
+      "start_ms": 1000,
+      "end_ms": 1500,
+      "anchor_ms": 1000,
+      "language": "und",
+      "script": "",
+      "role": "",
+      "frame_ids": [
+        "f00002"
+      ],
+      "bbox": null,
+      "quality_flags": [
+        "model_read",
+        "model_unsure",
+        "single_reader"
+      ],
+      "reader": "bedrock:apac.amazon.nova-lite-v1:0",
+      "support": 1,
+      "numeric_support": 1
+    },
+    {
+      "id": "m1v",
+      "source": "visual",
+      "raw": "Pouring water into a pot A pot with yellow grains and water being poured into it",
+      "lineage_id": "model-view:1000",
+      "track_id": "bedrock-vision",
+      "derived_from": null,
+      "origin": "original",
+      "start_ms": 1000,
+      "end_ms": 1500,
+      "anchor_ms": 1000,
+      "language": "und",
+      "script": "",
+      "role": "visual",
+      "frame_ids": [
+        "f00002"
+      ],
+      "bbox": null,
+      "quality_flags": [
+        "model_read",
+        "model_unsure"
+      ],
+      "reader": "bedrock:apac.amazon.nova-lite-v1:0",
+      "support": 1,
+      "numeric_support": 0
+    }
+  ]
+}
