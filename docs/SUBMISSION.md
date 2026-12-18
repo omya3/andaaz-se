@@ -46,10 +46,13 @@ tests do not show that.
 199 tests, all offline, with sockets blocked so a test cannot call out or
 bill anything.
 
-Built with Claude Code (Claude Opus 5). Amazon Transcribe is implemented and
-unit-tested against mocks, but our account returns
-`SubscriptionRequiredException`; a support case is open, and the branch is
-marked unverified rather than demonstrated.
+Built with Claude Code (Claude Opus 5). **Amazon Transcribe is integrated
+but has never completed a transcription job**: our account returns
+`SubscriptionRequiredException`, including on a read-only job listing, and a
+support case is open. The branch is unit-tested against mocked responses —
+that exception included — and when it fails it fails as itself: speech is
+reported `failed`, presence stays `unknown`, and every other branch finishes
+normally. We are marking it unverified rather than demonstrating it.
 
 ---
 
@@ -166,6 +169,47 @@ judge than anything else we could add this weekend.
 
 ### Timing
 - [ ] Submitted by **mid-afternoon IST Sunday 20 Dec**, not at midnight
+
+---
+
+## Who does what
+
+Three people, two days. The clip is the dependency for two of the three
+tracks, so whoever is nearest a kitchen films it first.
+
+### Track 1 — app verification
+*Blocked on: the clip, then one approval.*
+
+- [ ] Film the pour, one take, card in frame (see `docs/DEMO_SCRIPT.md`)
+- [ ] Make version B by blacking out the card
+- [ ] `scripts/prepare_demo_clip.py` on version B → baseline + frames
+- [ ] Get approval for one Bedrock Converse request
+- [ ] Run it; record calls made, frames sent, result
+- [ ] Check all four pass conditions, UI **and** exported JSON
+- [ ] Save both runs side by side for the recording
+- [ ] Update the claims audit row that is currently unverified
+
+### Track 2 — repo publishing
+*Blocked on: approval only. Everything else is done.*
+
+- [ ] Decide `PROJECT_DUMP.md` (recommendation: remove)
+- [ ] Choose and add a `LICENSE`
+- [ ] Confirm eligibility: no code predates 17 Dec 08:00 IST
+- [ ] Create the public repo, push `master`
+- [ ] Verify signed-out, README renders, no `.env` listed
+- [ ] Commit the team-owned clip once it exists
+
+### Track 3 — recording and submission
+*Can start now on states A, B, C; D–H need track 1.*
+
+- [ ] Record states A, B, C (caption clip — ready today)
+- [ ] Record D–H once the Bedrock run is verified
+- [ ] Edit to under 3:00, check text is legible at 720p
+- [ ] Upload to YouTube, public or unlisted
+- [ ] Verify the link signed out
+- [ ] Paste the write-up, list AI tools
+- [ ] All three members: AWS Builder Center student verification
+- [ ] Submit **mid-afternoon IST Sunday**, not midnight
 
 ---
 
