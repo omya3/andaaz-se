@@ -90,7 +90,15 @@ truthful fallback is in the checklist.
 
 ---
 
-## Publication plan — needs approval before anything is pushed
+## Published
+
+**https://github.com/omya3/andaaz-se** — public, `master`, 18 Dec 2026.
+
+Verified in a signed-out browser: the repo loads, shows as Public, the
+README renders (headings, code blocks and tables), and the file list has no
+`.env` and no media. Pushed after the pre-flight below.
+
+## Publication plan — as approved
 
 | | |
 |---|---|
@@ -129,10 +137,10 @@ judge than anything else we could add this weekend.
 
 ### After approval, verify
 
-- [ ] `https://github.com/<owner>/andaaz-se` opens in a signed-out browser
-- [ ] README renders (tables, code fences)
-- [ ] `git clone` into a clean directory, then README steps verbatim
-- [ ] No `.env` visible in the GitHub file list
+- [x] `https://github.com/omya3/andaaz-se` opens in a signed-out browser
+- [x] README renders (tables, code fences)
+- [x] `git clone` into a clean directory, then README steps verbatim
+- [x] No `.env` visible in the GitHub file list
 
 ---
 
@@ -140,7 +148,7 @@ judge than anything else we could add this weekend.
 
 ### Repository
 - [ ] `LICENSE` added (none present; default copyright applies until then)
-- [ ] Pushed to a public repository — **needs approval, not done**
+- [x] Pushed to a public repository — https://github.com/omya3/andaaz-se
 - [ ] Repo opens in a signed-out browser
 - [ ] README setup steps followed on a second machine
 - [ ] No `.env`, no credentials, no sample media *(audited clean)*
@@ -192,8 +200,8 @@ tracks, so whoever is nearest a kitchen films it first.
 - [ ] Decide `PROJECT_DUMP.md` (recommendation: remove)
 - [ ] Choose and add a `LICENSE`
 - [ ] Confirm eligibility: no code predates 17 Dec 08:00 IST
-- [ ] Create the public repo, push `master`
-- [ ] Verify signed-out, README renders, no `.env` listed
+- [x] Create the public repo, push `master`
+- [x] Verify signed-out, README renders, no `.env` listed
 - [ ] Commit the team-owned clip once it exists
 
 ### Track 3 — recording and submission
