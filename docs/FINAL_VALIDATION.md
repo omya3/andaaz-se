@@ -6,8 +6,8 @@ call was made for any of it: `allow_cloud=False` throughout.
 Each clip ran in its own process, so nothing carried over between runs.
 
 ```bash
-.venv/bin/python -m pytest -q   # 234 passed, all offline
-                                # 223 passed / 11 skipped without sample media
+.venv/bin/python -m pytest -q   # 256 passed, all offline
+                                # 245 passed / 11 skipped without sample media
 ```
 
 ## The live Bedrock run — done, and it passed
@@ -230,6 +230,19 @@ misreading stays visible underneath.
 
 ## Known limitations
 
+- **Corrections can be made more than once.** A question used to point at
+  the ingredient's *name*, so answering it renamed the use and the question
+  then pointed at nothing: the second correction silently failed, and the
+  history recorded a rename that had not happened. A use now carries a
+  stable id, and nothing is written down until the field has been found, so
+  a lookup that fails leaves no trace. Saved runs whose questions name the
+  ingredient still resolve. 13 tests in `tests/test_corrections.py`.
+- **A model's description is attributed on screen.** The "what the camera
+  saw" block names the model, is badged *AI observation*, is shown as a
+  quotation, and carries a warning that any ingredient it names is a guess
+  until confirmed. 9 tests in `tests/test_presentation.py` drive the real
+  Streamlit script and read what came out, because three leaks in a row
+  were in renderings while the data underneath was correct.
 - **A candidate ingredient is never shown as a confirmed one.** When the
   identity comes from counting look-alike character swaps rather than from
   reading, every surface says *an unidentified ingredient (needs checking)*

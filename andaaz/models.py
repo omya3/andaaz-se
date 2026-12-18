@@ -193,6 +193,10 @@ class Claim:
 @dataclass
 class IngredientUse:
     name: str
+    # Stable for the life of the run, because `name` is not: the cook can
+    # rename this, and a question that points at the old name points at
+    # nothing afterwards. Empty on records saved before this existed.
+    use_id: str = ""
     amount: Claim = field(default_factory=Claim)
     identity_status: Literal["stated", "uncertain", "unknown"] = "stated"
     name_evidence_ids: list[str] = field(default_factory=list)

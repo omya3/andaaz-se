@@ -50,7 +50,7 @@ shows Bedrock improves **coverage of visible actions and hard-to-read
 cards** — we are not claiming it improves measurement accuracy, because our
 tests do not show that.
 
-234 tests, all offline, with sockets blocked so a test cannot call out or
+256 tests, all offline, with sockets blocked so a test cannot call out or
 bill anything.
 
 Built with Claude Code (Claude Opus 5). **Amazon Transcribe is integrated
@@ -89,7 +89,7 @@ Every claim above, and whether a test backs it.
 | Bedrock cannot name an ingredient into a step | `test_silent_pour` | verified offline |
 | 20/20, 14/18 → 18/18, zero wrong | `scripts/score_clip.py` | verified offline |
 | Coverage gain, not accuracy gain | replay of saved runs | verified offline |
-| 234 tests offline | `pytest -q` | verified offline |
+| 256 tests offline | `pytest -q` | verified offline |
 | No wrong value found on 7 videos | `docs/FINAL_VALIDATION.md` | **spot-checked, not a benchmark** |
 | Repeated additions stay separate | full sambar: 4 coconut-oil additions | verified offline |
 | Set decoration never becomes a step | Gajar Ka Halwa: 22 events to 5 | verified offline |

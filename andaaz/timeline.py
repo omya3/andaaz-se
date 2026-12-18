@@ -408,6 +408,7 @@ def build_events(evidence: list[Evidence],
                               f'{name}')
             use = IngredientUse(
                 name=name,
+                use_id=f"{event.id}u{len(event.uses) + 1}",
                 amount=claim,
                 identity_status="uncertain" if read_as else "stated",
                 name_evidence_ids=_who_named(slot.records, name),
@@ -679,6 +680,7 @@ def _add_visible_actions(events: list[Event], ordered: list[Evidence],
             # worth recording, and a question worth asking.
             event.uses.append(IngredientUse(
                 name="not identified",
+                use_id=f"{event.id}u{len(event.uses) + 1}",
                 identity_status="unknown",
                 amount=Claim(status="unknown", role="ingredient_use",
                              evidence_ids=[item.id],
@@ -820,6 +822,16 @@ def best_view_time(event: Event, evidence: list[Evidence]) -> Optional[int]:
     return min(nearby, key=lambda e: abs(e.time_ms - middle)).time_ms
 
 
+def use_key(use: IngredientUse) -> str:
+    """What a question calls this use.
+
+    The id when there is one, the name when there is not. A run saved
+    before uses had ids still has questions pointing at names, and those
+    have to keep working.
+    """
+    return use.use_id or use.name
+
+
 def _stamp(when: Optional[int]) -> str:
     when = when or 0
     return f"{when // 60000}:{(when // 1000) % 60:02d}"
@@ -865,7 +877,7 @@ def questions_for(events: list[Event], evidence: list[Evidence],
             if use.amount.status not in ("review", "conflict"):
                 continue
             sources = use.amount.evidence_ids
-            path = f"{event.id}.uses.{use.name}.amount"
+            path = f"{event.id}.uses.{use_key(use)}.amount"
             found.append((
                 50 + len(use.amount.alternatives),
                 Question(
@@ -946,7 +958,7 @@ def _is_it(event: Event, use: IngredientUse, by_id: dict,
     sources = use.name_evidence_ids
     record = by_id.get(sources[0]) if sources else None
     read_as = record.raw.strip() if record is not None else ""
-    path = f"{event.id}.uses.{use.name}.name"
+    path = f"{event.id}.uses.{use_key(use)}.name"
     return (
         95,     # below "we have no idea", above a disputed number
         Question(
@@ -988,7 +1000,7 @@ def _what_went_in(event: Event, use: IngredientUse,
             if any(option.value == name for option in guesses):
                 continue
             guesses.append(Alternative(source_id=record.id, raw=name, value=name))
-    path = f"{event.id}.uses.{use.name}.name"
+    path = f"{event.id}.uses.{use_key(use)}.name"
     return (
         # Ranked above a disputed number: not knowing what went in matters
         # more than not knowing how much of it.
@@ -1214,6 +1226,40 @@ def _phrase(event: Event) -> str:
     return f"{said}, {', '.join(settings)}" if settings else said
 
 
+def _target(run: Run, field_path: str):
+    """What this question is about, or None. Changes nothing.
+
+    Resolution happens before any of it is written down, because a lookup
+    that fails must leave no trace: an answer recorded against a field we
+    could not find is a correction history that says the cook renamed
+    something they did not rename.
+
+    A use is matched on its stable id, and on its name as well, because a
+    run saved before uses had ids has questions that point at names.
+    """
+    parts = field_path.split(".")
+    if field_path.startswith("component."):
+        return ("component", field_path.split(".", 1)[1], None)
+    if len(parts) == 4 and parts[1] == "uses":
+        event_id, _, key, what = parts
+        for event in run.events:
+            if event.id != event_id:
+                continue
+            for use in event.uses:
+                if key in (use.use_id, use.name):
+                    return (what, event, use)
+        return None
+    if len(parts) == 3 and parts[1] == "parameters":
+        event_id, _, kind = parts
+        for event in run.events:
+            if event.id != event_id:
+                continue
+            for parameter in event.parameters:
+                if parameter.kind == kind:
+                    return ("parameter", event, parameter)
+    return None
+
+
 def answer(run: Run, question_id: str, choice: Optional[Alternative],
            note: str = "") -> bool:
     """Record the cook's answer to one open question.
@@ -1231,50 +1277,51 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
     question = next((q for q in run.questions if q.id == question_id), None)
     if question is None:
         return False
+    found = _target(run, question.field_path)
+    if found is None:
+        return False
 
+    kind, first, second = found
+    if kind == "component":
+        keep = choice.value if choice is not None else ""
+        for event in run.events:
+            if event.component == first:
+                event.component = keep
+        _remember(run, question, choice)
+        return True
+
+    user_id = _remember(run, question, choice)
+    event = first
+    if kind == "name":
+        use = second
+        if choice is not None:
+            use.name = choice.value or choice.raw
+            use.identity_status = "stated"
+            use.name_evidence_ids = list(dict.fromkeys(
+                use.name_evidence_ids + [user_id]))
+    elif kind == "amount":
+        _settle(second.amount, choice, user_id, note)
+    else:
+        _settle(second, choice, user_id, note)
+    event.action = instruction_for(event)
+    _recheck(run)
+    return True
+
+
+def _remember(run: Run, question: Question,
+              choice: Optional[Alternative]) -> str:
+    """Write the answer down: an evidence record of theirs, and the history."""
+    said = choice.raw if choice else "left unknown"
     user_id = f"u{len([e for e in run.evidence if e.source == 'user']) + 1}"
     run.evidence.append(Evidence(
-        id=user_id, source="user",
-        raw=choice.raw if choice else "left unknown",
-        lineage_id=f"user:{question_id}",
+        id=user_id, source="user", raw=said,
+        lineage_id=f"user:{question.id}",
         anchor_ms=_anchor_of(run, question),
         origin="original", role="confirmation", reader="user",
     ))
     question.response = choice.raw if choice else None
-    question.history.append(choice.raw if choice else "left unknown")
-
-    for event in run.events:
-        for use in event.uses:
-            if question.field_path == f"{event.id}.uses.{use.name}.name":
-                if choice is not None:
-                    use.name = choice.value or choice.raw
-                    use.identity_status = "stated"
-                    use.name_evidence_ids = list(dict.fromkeys(
-                        use.name_evidence_ids + [user_id]))
-                event.action = instruction_for(event)
-                _recheck(run)
-                return True
-            if f"{event.id}.uses.{use.name}.amount" == question.field_path:
-                _settle(use.amount, choice, user_id, note)
-                event.action = instruction_for(event)
-                _recheck(run)
-                return True
-        for parameter in event.parameters:
-            if f"{event.id}.parameters.{parameter.kind}" != question.field_path:
-                continue
-            _settle(parameter, choice, user_id, note)
-            event.action = instruction_for(event)
-            _recheck(run)
-            return True
-
-    if question.field_path.startswith("component."):
-        was = question.field_path.split(".", 1)[1]
-        keep = choice.value if choice is not None else ""
-        for event in run.events:
-            if event.component == was:
-                event.component = keep
-        return True
-    return False
+    question.history.append(said)
+    return user_id
 
 
 def _recheck(run: Run) -> None:

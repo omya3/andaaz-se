@@ -400,12 +400,21 @@ def render(run: Run) -> None:
                 f'<span class="said">on screen: &ldquo;'
                 f'{esc(event.quote)}&rdquo;</span>',
                 unsafe_allow_html=True)
-        for description in _views(run, event):
+        for reader, description in _views(run, event):
             st.markdown(
-                f'<div class="view"><b>The video shows</b> &mdash; '
-                f'{esc(description)}</div>',
+                f'<div class="view">'
+                f'<b>What {esc(_who(reader))} saw</b> '
+                f'<span class="pill needs">AI observation</span><br>'
+                f'&ldquo;{esc(description)}&rdquo;</div>',
                 unsafe_allow_html=True,
             )
+        if _guessing(run, event):
+            st.markdown(
+                '<span class="why">&#9888;&#65038; The description above is '
+                'a model describing a picture, not anything anyone said. '
+                'Any ingredient it names is its guess, and is not in the '
+                'step until you confirm it.</span>',
+                unsafe_allow_html=True)
         path = run.photos.get(event.checkpoint_frame_id or "")
         if path and Path(path).exists():
             st.image(path, width=420,
@@ -436,18 +445,33 @@ def render(run: Run) -> None:
     )
 
 
-def _views(run: Run, event) -> list[str]:
-    """What a reader was told was visible here, in the model's own words.
+def _views(run: Run, event) -> list[tuple[str, str]]:
+    """What a model said was visible here, in its own words and attributed.
 
-    Shown separately from the instruction, and never merged into it: a
-    description of a pan is an observation, and the step is a claim.
+    Shown separately from the instruction and never merged into it: a
+    description of a pan is an observation, and the step is a claim. It is
+    also labelled, because an unattributed sentence about what is in the pot
+    reads as something the app knows rather than something a model guessed.
     """
-    seen = []
+    seen: list[tuple[str, str]] = []
     for source_id in event.evidence_ids:
         record = run.by_id(source_id)
-        if record and record.source == "visual" and record.raw not in seen:
-            seen.append(record.raw)
+        if record and record.source == "visual" \
+                and record.raw not in [r for _who, r in seen]:
+            seen.append((record.reader, record.raw))
     return seen[:2]
+
+
+def _who(reader: str) -> str:
+    """Name the model, without pretending a model id is a name."""
+    if reader.startswith("bedrock"):
+        return "Amazon Bedrock"
+    return reader.split(":")[0] or "the model"
+
+
+def _guessing(run: Run, event) -> bool:
+    """Does this step have a name on it that nobody has confirmed?"""
+    return any(use.identity_status != "stated" for use in event.uses)
 
 
 def _original(run: Run, claim) -> str:
