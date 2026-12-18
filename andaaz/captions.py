@@ -552,16 +552,30 @@ def _finish(read: CaptionRead) -> None:
         read.quality_flags.append("number_unconfirmed")
 
 
-# A card the viewer was meant to read is held on screen. At two frames a
-# second, an instruction card is caught six times or more; the sambar clip's
-# are 6, 10, 11, 12 and 16. A fixture in the room - a chalkboard on the wall
-# saying "Freshers / Coolers / Summer Beverages" - is out of focus, half
-# behind the cook, and reads differently every time, so identical reads
-# never accumulate: that one gave 1 to 4, never more.
+# Telling an instruction card from a fixture in the room.
 #
-# This matters because Tesseract made "Fry hpi", "fry", "Fry heh" and "Fry
-# hoist" of that chalkboard. Each contains a cooking verb, so each became a
+# A kitchen set has a chalkboard on the wall. One of ours reads "Freshers /
+# Coolers / Summer Beverages", and Tesseract makes "Fry hpi", "fry", "Fry
+# heh" and "Fry hoist" of it. Each contains a cooking verb, so each became a
 # step - thirteen of them in one video.
+#
+# Measured on the two videos we have, the separation is in how cleanly the
+# text reads, and it is wide:
+#
+#   furniture, Gajar Ka Halwa    21.1 to 62.8, never higher
+#   real cards, sambar clip      MIX WELL 95.1 and 94.2, COOKED WELL 93.4,
+#                                WHISK SMOOTH 91.4
+#
+# Support is the weaker signal here and nearly led us wrong. `read_frames`
+# skips near-identical consecutive frames on purpose, so support counts
+# distinct-looking frames rather than seconds on screen: a card held for
+# three seconds over a locked-off camera can score 1. Requiring support
+# alone suppressed every instruction card in a synthetic reel test at 0.5,
+# 1, 2 and 3 seconds.
+#
+# So either will do. A clean read is a card someone was meant to read; many
+# agreeing reads are the same thing said a different way.
+INSTRUCTION_CONF = 80.0
 INSTRUCTION_SUPPORT = 5
 
 
@@ -593,10 +607,11 @@ def select(reads: list[CaptionRead]) -> tuple[list[CaptionRead], int]:
             # set does not have one written on the wall.
             has_content = True
         elif verb:
-            # Nothing here but a cooking word. That is all a misread of the
-            # furniture ever has, so this one has to have been held on
-            # screen the way a card the viewer was meant to read is.
-            has_content = read.support >= INSTRUCTION_SUPPORT
+            # Nothing here but a cooking word, which is all a misread of the
+            # furniture ever has. It needs to read cleanly, or to have been
+            # seen the same way across several distinct frames.
+            has_content = (read.conf >= INSTRUCTION_CONF
+                           or read.support >= INSTRUCTION_SUPPORT)
         else:
             has_content = False
         tokens = [t for t in _norm(read.text).split() if len(t) > 1]
