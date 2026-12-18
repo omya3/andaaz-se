@@ -181,7 +181,9 @@ the same as saying they were not there.
 - The six review fixtures run through the **live** assembly, observations
   only, plus a test that the two paths publish the same amounts.
 
-Total: 129 → 186 tests, all offline, network blocked by `tests/conftest.py`.
+Total at the time of this report: 129 → 186 tests, all offline, network
+blocked by `tests/conftest.py`. The suite has grown since; see
+[FINAL_VALIDATION.md](FINAL_VALIDATION.md) for the current count.
 
 ## Ingredients the lexicon has never met
 

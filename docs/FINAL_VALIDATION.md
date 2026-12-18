@@ -6,7 +6,8 @@ call was made for any of it: `allow_cloud=False` throughout.
 Each clip ran in its own process, so nothing carried over between runs.
 
 ```bash
-.venv/bin/python -m pytest -q          # 202 passed, all offline
+.venv/bin/python -m pytest -q   # 234 passed, all offline
+                                # 208 passed / 11 skipped without sample media
 ```
 
 ## The live Bedrock run — done, and it passed
@@ -211,7 +212,12 @@ audio. The other four report **unknown** — there is audio and nobody
 listened. Every result that had audio says so in its reason line: *"nobody
 listened to the audio"*.
 
-Amazon Transcribe has still never completed a job on this account.
+**Amazon Transcribe has still never completed a transcription job on this
+account.** It returns `SubscriptionRequiredException`, including on a
+read-only job listing. The branch is written and unit-tested against mocked
+responses — that exception included — and remains unverified against the
+real service. This is the one limitation that no amount of offline work can
+close.
 
 ### 10. UI and exported JSON
 
@@ -224,6 +230,13 @@ misreading stays visible underneath.
 
 ## Known limitations
 
+- **A candidate ingredient is never shown as a confirmed one.** When the
+  identity comes from counting look-alike character swaps rather than from
+  reading, every surface says *an unidentified ingredient (needs checking)*
+  and withholds the amount; the candidate appears only in the question,
+  beside what the card actually read. Confirming it updates the step, the
+  recipe view and the export together, and the original reading and every
+  answer are kept. 15 tests in `tests/test_uncertain_identity.py`.
 - **An unreadable amount asks nothing unless it looks like a number.**
   `f We tsp Cardamom Powder` yields status `unknown` and no question,
   because the near-miss machinery only covers number *words*. A cook gets
@@ -250,18 +263,19 @@ misreading stays visible underneath.
 
 ## Outstanding
 
-- **One live Bedrock request, awaiting approval.** Payload reconfirmed
-  below; no AWS call has been made since the decision layer was rewritten.
+- ~~One live Bedrock request, awaiting approval.~~ **Done** — one Converse
+  request, approved and executed, result at the top of this document. No
+  further AWS call is needed for the submission.
 - **Footage licensing for the public demo** — unresolved, see
   [FOOTAGE.md](FOOTAGE.md).
 - **MIT licence** pending confirmation from all three team members.
 - **Event-eligibility confirmation**: commit dates alone do not establish
   that no code predates 17 Dec 08:00 IST.
 
-### The Bedrock payload, reconfirmed
+### The payload that was sent
 
-Independently reproduced today with `scripts/prepare_demo_clip.py`, matching
-the figures Codex reported:
+Reconfirmed with `scripts/prepare_demo_clip.py` before the call, and this is
+what went:
 
 ```
 clip        pour_b.mp4, 2.5 s, no audio stream

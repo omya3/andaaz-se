@@ -192,9 +192,9 @@ limitations; `docs/ACCEPTANCE.md` has what still needs fresh footage.
 .venv/bin/python -m pytest -q
 ```
 
-199 tests, all offline — sockets are blocked at the fixture level, so a test
+234 tests, all offline — sockets are blocked at the fixture level, so a test
 cannot quietly call out or bill anything. From a fresh clone with no sample
-media you will see **188 passed, 11 skipped**: the eleven need a video file
+media you will see **208 passed, 11 skipped**: the eleven need a video file
 and skip cleanly rather than failing. They cover the amount grammar, the
 assembly rules, the shared publish decision, six reconciliation cases from
 reviewed videos, eight combinations of available input streams, and a

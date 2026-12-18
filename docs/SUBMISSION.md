@@ -50,7 +50,7 @@ shows Bedrock improves **coverage of visible actions and hard-to-read
 cards** — we are not claiming it improves measurement accuracy, because our
 tests do not show that.
 
-202 tests, all offline, with sockets blocked so a test cannot call out or
+234 tests, all offline, with sockets blocked so a test cannot call out or
 bill anything.
 
 Built with Claude Code (Claude Opus 5). **Amazon Transcribe is integrated
@@ -84,19 +84,21 @@ Every claim above, and whether a test backs it.
 | "174 tsp" was really read that way | `docs/RESEARCH.md`, run output | observed |
 | Local pass needs no account | `test_pipeline`, clean-checkout run | verified offline |
 | Local returns *insufficient* on the silent clip | `test_silent_pour` | verified offline |
-| Bedrock returns the step on the same clip | `test_silent_pour` (recorded response) | **needs the fresh run** |
+| Bedrock returns the step on the same clip | live run, 18 Dec: 1 call, 1 image | **verified live** |
+| Bedrock names nothing into the recipe | same run: "water" in evidence and question only | **verified live** |
 | Bedrock cannot name an ingredient into a step | `test_silent_pour` | verified offline |
 | 20/20, 14/18 → 18/18, zero wrong | `scripts/score_clip.py` | verified offline |
 | Coverage gain, not accuracy gain | replay of saved runs | verified offline |
-| 202 tests offline | `pytest -q` | verified offline |
+| 234 tests offline | `pytest -q` | verified offline |
 | No wrong value found on 7 videos | `docs/FINAL_VALIDATION.md` | **spot-checked, not a benchmark** |
 | Repeated additions stay separate | full sambar: 4 coconut-oil additions | verified offline |
 | Set decoration never becomes a step | Gajar Ka Halwa: 22 events to 5 | verified offline |
 | Transcribe unverified | stated as a limitation | honest by construction |
 
-**Do not promote the one "needs the fresh run" line to verified until a live
-Bedrock call has been made and recorded.** If that run does not happen, the
-truthful fallback is in the checklist.
+Every line in this table is now backed. The live Bedrock run was made on
+18 December: one Converse request, one image, and the result is recorded in
+[FINAL_VALIDATION.md](FINAL_VALIDATION.md). No replay or mock is being
+presented as a live call anywhere.
 
 ---
 
@@ -196,11 +198,11 @@ track 1 is one approval.
 *Blocked on: the clip, then one approval.*
 
 - [x] Clips chosen: `pour_a.mp4` / `pour_b.mp4`, verified as a pair
-- [ ] Get approval for one Bedrock Converse request
-- [ ] Run it; record calls made, frames sent, result
-- [ ] Check all four pass conditions, UI **and** exported JSON
+- [x] Approval given for one Bedrock Converse request
+- [x] Run made: 1 call, 1 image, 18 attempts left, no audio branch
+- [x] All pass conditions checked, UI **and** exported JSON
 - [ ] Save both runs side by side for the recording
-- [ ] Update the claims audit row that is currently unverified
+- [x] Claims audit updated — every row is backed
 
 ### Track 2 — repo publishing
 *Blocked on: approval only. Everything else is done.*

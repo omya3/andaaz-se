@@ -1125,8 +1125,17 @@ def to_recipe(run: Run, title: str = "") -> Recipe:
             note = amount.note
             if use.preparation:
                 note = (note + "; " if note else "") + use.preparation
+            if use.identity_status != "stated":
+                # The candidate belongs in the note, labelled, not in the
+                # name field that a reader takes for the ingredient.
+                shown, confidence = None, "unknown"
+                guess = ("nobody has confirmed what this is"
+                         if use.name and use.name != "not identified"
+                         else "nothing said what this was")
+                if guess not in note:
+                    note = (note + "; " if note else "") + guess
             recipe.ingredients.append(Ingredient(
-                name=use.name,
+                name=display_name(use),
                 said=said or "",
                 amount=shown,
                 confidence=confidence,
@@ -1153,6 +1162,27 @@ def to_recipe(run: Run, title: str = "") -> Recipe:
     return recipe
 
 
+# What an ingredient is called before anyone has confirmed what it is.
+UNIDENTIFIED = "an unidentified ingredient"
+
+
+def display_name(use: IngredientUse) -> str:
+    """What to call this on any surface a reader sees.
+
+    A candidate is not a name. "Add ghee" is an instruction; the card
+    actually read "1 thsp Desi Chee" and ghee is our guess at it, so saying
+    "Add ghee" hands the reader a guess in the grammatical form of a fact.
+    Until someone confirms it, this is an unidentified ingredient and the
+    candidate lives in the question, where it is labelled as a candidate.
+
+    The name itself is untouched: it stays on the use as the key the
+    question, the evidence and the correction history are all hung from.
+    """
+    if use.identity_status == "stated":
+        return use.name
+    return UNIDENTIFIED
+
+
 def _phrase(event: Event) -> str:
     """Short, template-built, and never a free completion.
 
@@ -1165,14 +1195,20 @@ def _phrase(event: Event) -> str:
     parts = []
     for use in event.uses:
         amount = use.amount
+        name = display_name(use)
+        if use.identity_status != "stated":
+            # Nothing is measured for something nobody has identified, so
+            # there is no amount to render beside it either.
+            parts.append(f"{name} (needs checking)")
+            continue
         if amount.status in ("explicit", "confirmed"):
-            parts.append(" ".join(x for x in [_rendered(amount), use.name] if x))
+            parts.append(" ".join(x for x in [_rendered(amount), name] if x))
         elif amount.status == "vague":
-            parts.append(f"{amount.raw_phrase} {use.name}")
+            parts.append(f"{amount.raw_phrase} {name}")
         elif amount.status == "conflict":
-            parts.append(f"{use.name} (two readings disagree)")
+            parts.append(f"{name} (two readings disagree)")
         else:
-            parts.append(f"{use.name} (amount not settled)")
+            parts.append(f"{name} (amount not settled)")
     said = "Add " + ", ".join(parts)
     settings = [_rendered(p) for p in event.parameters if p.is_published]
     return f"{said}, {', '.join(settings)}" if settings else said

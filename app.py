@@ -331,10 +331,14 @@ def render(run: Run) -> None:
                             unsafe_allow_html=True)
             for use in event.uses:
                 claim = use.amount
+                shown = timeline.display_name(use)
+                settled = use.identity_status == "stated"
                 st.markdown(
-                    f'<b>{esc(amount_text(claim))}</b> &nbsp;{esc(use.name)}'
-                    f'&nbsp; {badge(run, claim)}'
-                    f'<span class="at"> &nbsp;{clock(event.start_ms)}</span>',
+                    f'<b>{esc(amount_text(claim) if settled else "—")}</b>'
+                    f' &nbsp;{esc(shown)}&nbsp; '
+                    + (badge(run, claim) if settled
+                       else '<span class="pill needs">Needs checking</span>')
+                    + f'<span class="at"> &nbsp;{clock(event.start_ms)}</span>',
                     unsafe_allow_html=True,
                 )
                 said = _original(run, claim)
