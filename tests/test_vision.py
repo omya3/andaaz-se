@@ -259,3 +259,67 @@ def test_a_quantity_only_a_model_saw_is_withdrawn():
     amount = run.events[0].uses[0].amount
     assert amount.value is None
     assert amount.status == "review"
+
+
+# --- one approved request means one actual call -----------------------------
+
+def test_the_sdk_is_configured_to_make_exactly_one_attempt():
+    """botocore counts max_attempts as retries, total_max_attempts as calls.
+
+    With `max_attempts: 1` the SDK makes the request and then retries it
+    once - two Converse calls where the budget, and the person who approved
+    it, both said one. The distinction is in botocore's own wording: a
+    total_max_attempts of 1 "indicates that no requests will be retried".
+    """
+    import inspect
+    from andaaz import vision
+
+    source = inspect.getsource(vision._client)
+    assert '"total_max_attempts": 1' in source
+    assert '"max_attempts"' not in source, (
+        "max_attempts counts retries, not calls; it allows a second request")
+
+
+def test_a_window_is_sent_once_and_never_retried_by_us(tmp_path):
+    """A failed window is recorded and skipped, not tried again."""
+    from andaaz import vision
+
+    calls = []
+
+    class Refuses:
+        def converse(self, **kwargs):
+            calls.append(kwargs)
+            raise RuntimeError("no")
+
+    made = frames(count=4, step_ms=500, tmp_path=tmp_path)
+    windows = vision.plan_windows(made, 2000)
+    found, warnings = vision.look(windows, vision.Budget(),
+                                  model_id="m", client=Refuses())
+    assert len(calls) == 1, "one window, one attempt"
+    assert not found and warnings
+
+
+def test_the_preview_and_the_pipeline_plan_the_same_frames(tmp_path):
+    """plan_for_run is the one answer to "what would this run send".
+
+    The preview an approval is given against has to ask the same question
+    the pipeline will, or it shows one set of frames and sends another.
+    """
+    from andaaz import vision
+    from andaaz.models import Evidence
+
+    made = frames(count=48, step_ms=500, tmp_path=tmp_path)
+    shaky = Evidence(id="o1", source="overlay", raw="TURMERIC - 1/4 tsp",
+                     anchor_ms=8000, quality_flags=["number_unconfirmed"])
+
+    def ids(windows):
+        return [[f.id for f in w.frames] for w in windows]
+
+    through_helper = ids(vision.plan_for_run(made, 24_000, [shaky]))
+    by_hand = ids(vision.plan_windows(made, 24_000, extra_times_ms=[8000]))
+    assert through_helper == by_hand
+
+    # and the uncertain moment really does change what gets sent, so a
+    # preview that ignored it would show the wrong frames
+    without = ids(vision.plan_for_run(made, 24_000, []))
+    assert without != through_helper

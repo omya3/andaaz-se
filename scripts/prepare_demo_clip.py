@@ -31,6 +31,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -43,6 +44,13 @@ from andaaz.models import Run  # noqa: E402
 # One Converse request covers one window. Longer than this and the planner
 # produces a second, which the approval does not cover.
 ONE_REQUEST_SECONDS = vision.WINDOW_MS / 1000
+
+# Wherever this machine puts temporary files.
+DEFAULT_WORKDIR = str(Path(tempfile.gettempdir()) / "andaaz-demo-clip")
+
+# What the card in the controlled take says, and therefore what the labelled
+# version has to recover and the covered version has to lose.
+EXPECTED = ("water", "1.5", "cup")
 
 
 @dataclass
@@ -107,15 +115,72 @@ def describe(run: Run) -> list[str]:
     return lines
 
 
+def published(run: Run) -> list[tuple[str, Optional[str], Optional[str]]]:
+    """Every (ingredient, value, unit) this run actually puts on screen."""
+    return [(use.name, use.amount.value, use.amount.unit)
+            for event in run.events for use in event.uses
+            if use.amount.is_published]
+
+
+def named(run: Run) -> list[str]:
+    """Ingredients this run claims to have identified."""
+    return [use.name for event in run.events for use in event.uses
+            if use.identity_status == "stated"]
+
+
+def compare(labelled: Run, covered: Run, expect: tuple) -> bool:
+    """Does the pair actually show what the demo says it shows?
+
+    Counting published quantities was not enough. "The labelled one
+    published something and the covered one did not" passes even if the
+    labelled version read the wrong ingredient, or the wrong number, or
+    the right number in the wrong unit - and the covered version can still
+    have guessed what the liquid was while publishing no amount, which is
+    the failure this project exists to prevent.
+    """
+    name, value, unit = expect
+    print("\n=== the comparison the demo rests on ===")
+    print(f"  expecting   {name} {value} {unit} from the card")
+
+    got = published(labelled)
+    print(f"  labelled    publishes {got or 'nothing'}")
+    has_it = (name, value, unit) in got
+    print(f"    {'PASS' if has_it else 'FAIL'} - the card's amount is "
+          f"{'recovered' if has_it else 'NOT recovered'}")
+
+    lost = published(covered)
+    print(f"  covered     publishes {lost or 'nothing'}")
+    none_published = not lost
+    print(f"    {'PASS' if none_published else 'FAIL'} - "
+          f"{'no amount survives' if none_published else 'an amount SURVIVED'}")
+
+    guessed = [n for n in named(covered) if n != "not identified"]
+    clean = not guessed
+    print(f"  covered     identifies {guessed or 'nothing'}")
+    print(f"    {'PASS' if clean else 'FAIL'} - "
+          f"{'the liquid stays unidentified' if clean else 'the identity was INFERRED'}")
+
+    ok = has_it and none_published and clean
+    print(f"\n  {'PASS' if ok else 'FAIL'} - the demo "
+          f"{'holds' if ok else 'DOES NOT hold'} on this pair")
+    if not ok:
+        print("  the comparison failed; do not record this pair",
+              file=sys.stderr)
+    return ok
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("clips", nargs="+",
                         help="labelled then covered, or just the covered one")
     parser.add_argument("--start", type=float, default=0.0)
     parser.add_argument("--seconds", type=float, default=10.0)
-    parser.add_argument("--workdir",
-                        default="/private/tmp/claude-501/s/959958526162/"
-                                "scratchpad/demo_clip")
+    parser.add_argument("--expect", nargs=3, default=list(EXPECTED),
+                        metavar=("NAME", "VALUE", "UNIT"),
+                        help="what the card says; default: water 1.5 cup")
+    parser.add_argument("--workdir", default=DEFAULT_WORKDIR,
+                        help=f"where the exports and frames go "
+                             f"(default: {DEFAULT_WORKDIR})")
     args = parser.parse_args()
 
     if len(args.clips) > 2:
@@ -155,18 +220,10 @@ def main() -> int:
         prepared.append(item)
 
     # --- does the pair behave as the demo claims? -------------------------
+    ok = True
     if len(prepared) == 2:
-        print("\n=== the comparison the demo rests on ===")
         labelled, covered = prepared
-        got = labelled.run.published_quantities
-        lost = covered.run.published_quantities
-        print(f"  labelled publishes {got} quantities")
-        print(f"  covered  publishes {lost} quantities")
-        if got >= 1 and lost == 0:
-            print("  PASS - the number disappears with the card")
-        else:
-            print("  CHECK - expected the labelled clip to publish at least "
-                  "one quantity and the covered clip none", file=sys.stderr)
+        ok = compare(labelled.run, covered.run, args.expect)
 
     # --- exactly what the vision branch would send ------------------------
     covered = prepared[-1]
@@ -174,7 +231,17 @@ def main() -> int:
     frames = media.decode_frames(covered.clip, work / "frames",
                                  fps=config.SCAN_FPS,
                                  long_edge=config.SCAN_LONG_EDGE)
-    windows = vision.plan_windows(frames, int(covered.duration_s * 1000), [])
+    # Through the same function the pipeline calls, with the same evidence,
+    # so these are the frames that would actually be sent - including the
+    # extra ones the planner adds where local OCR was unsure of a number.
+    windows = vision.plan_for_run(frames, int(covered.duration_s * 1000),
+                                  covered.run.evidence)
+    extra = [e.anchor_ms for e in covered.run.evidence
+             if e.source == "overlay" and e.anchor_ms is not None
+             and {"number_unconfirmed", "low_confidence"} & set(e.quality_flags)]
+    if extra:
+        print(f"  (planner also asked for {len(extra)} moment(s) where local "
+              f"OCR was unsure: {[t / 1000 for t in extra]})")
     if len(windows) > 1:
         print(f"WARNING: the planner wants {len(windows)} requests. "
               f"Trim further with --seconds.", file=sys.stderr)
@@ -200,7 +267,7 @@ def main() -> int:
     print(f"  ceilings    MAX_IMAGE_CALLS={vision.MAX_IMAGE_CALLS}  "
           f"MAX_IMAGES_PER_CALL={vision.MAX_IMAGES_PER_CALL}")
     print("\nNo AWS call was made by this script.")
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

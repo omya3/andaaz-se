@@ -13,18 +13,22 @@ claims below are only true of a build that passes it.
 
 ## 1 · The problem (0:00 – 0:25)
 
-**On screen.** A phone propped against a jar in a kitchen; a grandmother
-cooking. Then a recipe app showing a tidy "1 tsp turmeric".
+**On screen.** A phone propped against a jar in a winter kitchen; a
+grandmother cooking. Steam. Then a recipe app showing a tidy "1 tsp
+turmeric".
 
 **Voice.**
 
-> My grandmother never measured anything. *Thoda sa*. *Do chammach*. *Andaaz
-> se* — by feel. And half of what she taught, she never said out loud. She
-> pointed at the pan.
+> Winter is when the recipes that were never written down get cooked. Gajar
+> ka halwa, when the red carrots come in. Sarson da saag. Gond ke laddoo.
+> Made once a year, from memory, by someone who never measured anything.
 >
-> Every app that turns a video into a recipe does the same thing with that:
-> it fills in a number that sounds right. Andaaz Se won't. If nobody said how
-> much, it stays blank and asks you.
+> *Thoda sa.* *Do chammach.* *Andaaz se* — by feel. And half of what she
+> taught, she never said out loud. She pointed at the pan.
+>
+> Every app that turns a video into a recipe fills that in with a number
+> that sounds right. Andaaz Se won't. If nobody said how much, it stays
+> blank and asks you.
 
 *Cut hard at 0:25. Do not explain the architecture.*
 
@@ -32,30 +36,37 @@ cooking. Then a recipe app showing a tidy "1 tsp turmeric".
 
 ## 2 · Source-backed quantities, and a correction (0:25 – 1:05)
 
-**On screen.** The app, local mode, caption-led clip already processed.
-Scroll the ingredient list — each line has a pill reading `On screen` and a
-timestamp.
+**On screen.** The app, local mode, the caption-led clip already processed.
+Timestamps below are the verified ones from `sambar_part.mp4` — if you
+record a different cut, re-read them off the screen rather than reusing
+these.
 
-**Beat 1 — a quantity with a source.** Point at `1.5 cup water · On screen ·
-0:26`, and the line under it: `read as: "WATER - 1.5 cup"`.
+**Beat 1 — a quantity with a source.** The ingredient list. Point at
+`1/2 cup toor dal · On screen · 0:02` with `read as: "TOOR DAL - half cup,
+rinsed"` beneath it, then `1.5 cup water · On screen · 0:12`.
 
-> Every amount says where it came from. That one was on screen at twenty-six
-> seconds, and here is the text it was read from.
+> Every amount says where it came from. Half a cup of dal — that was on
+> screen at two seconds, and this is the text it was read from. Water at
+> twelve seconds. Not inferred, read.
 
-**Beat 2 — the correction.** Scroll to the turmeric question. The crop is
-visible: `TURMERIC - 1/4th tsp`, with the superscript "th" merging into the
-4.
+**Beat 2 — the correction.** Scroll up to the question panel. The crop is
+visible: `TURMERIC - 1/4th tsp`, the superscript "th" merging into the 4.
 
 > This one it would not publish. The reader saw "174". Look at the crop —
 > that's the "th" of "one quarter" running into the 4. It could have printed
-> 174 and nobody would have checked. Instead it asks.
+> a hundred and seventy-four teaspoons of turmeric and nobody would have
+> checked. Instead it asks. And notice it isn't offering 174 as an option.
 
 Click **Something else**, type `quarter teaspoon`, press **Save that**.
-Show the line become `1/4 tsp turmeric · You confirmed`, and the step text
-update.
 
-> One click. And it keeps what it originally read, so you can always see what
-> it was unsure about.
+> One click.
+
+Show `1/4 tsp turmeric · You confirmed · 0:06`, the step becoming
+`Add 1/4 tsp turmeric`, the count going `6 supported · 1 read but not
+settled` → `7 supported`, and `read as: "TURMERIC.-174" tsp"` still beneath.
+
+> And it keeps what it originally read, so you can always see what it was
+> unsure about.
 
 ---
 
@@ -103,9 +114,10 @@ whole shot: **"Same take. Only the card is covered."**
 > water, sourced to the frame it was read from. On the right, the number is
 > gone. Not guessed. Gone.
 >
-> A hundred and ninety-nine tests, all offline. Every number traceable to
-> the frame it came from. Anything it couldn't read is a question, not a
-> guess.
+> Two hundred and two tests, all offline. Every number traceable to the
+> frame it came from. Anything it couldn't read is a question, not a guess.
+>
+> One winter's cooking, written down without being invented.
 >
 > Andaaz Se. The recipe she actually gave you.
 
@@ -115,7 +127,7 @@ whole shot: **"Same take. Only the card is covered."**
 
 | # | Shot | Source | Notes |
 |---|---|---|---|
-| 1 | Kitchen / grandmother | **To film, or licensed stock** | 10 s, no dialogue needed |
+| 1 | Winter kitchen / grandmother, steam | **To film, or licensed stock** | 10 s, no dialogue needed |
 | 2 | Tidy recipe app | Screen recording | 3 s, any recipe site |
 | 3 | Ingredient list with pills | App, local mode | Scroll slowly |
 | 4 | Turmeric crop + correction | App review panel | Record in one take |

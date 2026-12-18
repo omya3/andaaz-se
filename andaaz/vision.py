@@ -145,6 +145,22 @@ def plan_windows(frames: list[Frame], duration_ms: int,
     return windows[:MAX_IMAGE_CALLS]
 
 
+def plan_for_run(frames: list[Frame], duration_ms: int,
+                 evidence: list) -> list[Window]:
+    """The windows this run would send, given what the other readers found.
+
+    Production looks where local OCR struggled as well as on the clock, so
+    the frames a run sends depend on the evidence gathered before it. The
+    preview that an approval is given against has to ask the same question
+    the pipeline will, or it shows one set of frames and sends another.
+    """
+    uncertain = [e.anchor_ms for e in evidence
+                 if e.source == "overlay" and e.anchor_ms is not None
+                 and {"number_unconfirmed", "low_confidence"}
+                 & set(e.quality_flags)]
+    return plan_windows(frames, duration_ms, extra_times_ms=uncertain)
+
+
 def _closest(frames: list[Frame], target_ms: int) -> Optional[Frame]:
     """Reuse a frame we already decoded, and keep its real identifier."""
     if not frames:
@@ -198,7 +214,13 @@ def _client():
         region_name=config.AWS_REGION,
         # Attempts are counted here, so the SDK must not add its own
         # invisibly on top of the budget.
-        config=BotoConfig(retries={"max_attempts": 1, "mode": "standard"},
+        # total_max_attempts, not max_attempts. botocore counts max_attempts
+        # as RETRIES after the first request, so the old value of 1 allowed
+        # two Converse calls where the budget and the approval both say one.
+        # total_max_attempts counts the initial request, and takes precedence
+        # when both are given.
+        config=BotoConfig(retries={"total_max_attempts": 1,
+                                   "mode": "standard"},
                           connect_timeout=10, read_timeout=90),
     )
 

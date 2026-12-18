@@ -226,12 +226,7 @@ def preview(video: Path, on_progress: Progress = _noop,
         run.presence["visual"] = "unknown"
     else:
         # Look where the other readers struggled, as well as on the clock.
-        uncertain = [e.anchor_ms for e in evidence
-                     if e.source == "overlay" and e.anchor_ms is not None
-                     and {"number_unconfirmed", "low_confidence"}
-                     & set(e.quality_flags)]
-        windows = vision.plan_windows(frames, run.duration_ms or 0,
-                                      extra_times_ms=uncertain)
+        windows = vision.plan_for_run(frames, run.duration_ms or 0, evidence)
         budget = vision.Budget()
         try:
             seen, notes = vision.look(windows, budget, on_progress=on_progress)

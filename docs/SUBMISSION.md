@@ -8,11 +8,15 @@ Paste-ready text for the form, plus the checklist that has to be true first.
 
 **Andaaz Se — a cooking video becomes a recipe you can check.**
 
-Indian family recipes were never written in numbers. *Thoda sa.* *Do
-chammach.* *Andaaz se* — by feel. And half the instruction was never spoken:
-she pointed at the pan. Every tool that turns a video into a recipe fills
-those gaps with a plausible number, and a plausible number you cannot check
-is worse than a blank.
+Winter is when the recipes nobody wrote down actually get cooked — gajar ka
+halwa when the red carrots come in, sarson da saag, gond ke laddoo. Made
+once a year, from memory.
+
+And they were never written in numbers. *Thoda sa.* *Do chammach.* *Andaaz
+se* — by feel. Half the instruction was never spoken at all: she pointed at
+the pan. Every tool that turns a video into a recipe fills those gaps with a
+plausible number, and a plausible number you cannot check is worse than a
+blank.
 
 Andaaz Se refuses to. Every published amount carries the frame and timestamp
 it was read from. Anything it could not read stays empty, with the exact crop
@@ -43,7 +47,7 @@ shows Bedrock improves **coverage of visible actions and hard-to-read
 cards** — we are not claiming it improves measurement accuracy, because our
 tests do not show that.
 
-199 tests, all offline, with sockets blocked so a test cannot call out or
+202 tests, all offline, with sockets blocked so a test cannot call out or
 bill anything.
 
 Built with Claude Code (Claude Opus 5). **Amazon Transcribe is integrated
@@ -81,7 +85,7 @@ Every claim above, and whether a test backs it.
 | Bedrock cannot name an ingredient into a step | `test_silent_pour` | verified offline |
 | 20/20, 14/18 → 18/18, zero wrong | `scripts/score_clip.py` | verified offline |
 | Coverage gain, not accuracy gain | replay of saved runs | verified offline |
-| 199 tests offline | `pytest -q` | verified offline |
+| 202 tests offline | `pytest -q` | verified offline |
 | Transcribe unverified | stated as a limitation | honest by construction |
 
 **Do not promote the one "needs the fresh run" line to verified until a live
@@ -147,7 +151,7 @@ judge than anything else we could add this weekend.
 ## Submission checklist
 
 ### Repository
-- [ ] `LICENSE` added (none present; default copyright applies until then)
+- [x] `LICENSE` added — MIT, pending all three members' confirmation
 - [x] Pushed to a public repository — https://github.com/omya3/andaaz-se
 - [ ] Repo opens in a signed-out browser
 - [ ] README setup steps followed on a second machine
@@ -198,7 +202,8 @@ tracks, so whoever is nearest a kitchen films it first.
 *Blocked on: approval only. Everything else is done.*
 
 - [ ] Decide `PROJECT_DUMP.md` (recommendation: remove)
-- [ ] Choose and add a `LICENSE`
+- [x] MIT added; **all three members must confirm**, and the copyright
+      line currently reads "the Andaaz Se team" — replace with names if wanted
 - [ ] Confirm eligibility: no code predates 17 Dec 08:00 IST
 - [x] Create the public repo, push `master`
 - [x] Verify signed-out, README renders, no `.env` listed

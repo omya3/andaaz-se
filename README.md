@@ -12,6 +12,12 @@ someone showed instead of told gets the actual frame from the video, so you
 can see what they meant. And everything it could not read stays blank, with
 a question attached, instead of being filled in with a plausible number.
 
+Winter is when most of these recipes actually get cooked — gajar ka halwa
+when the red carrots arrive, sarson da saag, gond ke laddoo — made once a
+year from memory and rarely written down. That is the footage this was
+built and tested against, and the example recipe in the app is a gajar ka
+halwa.
+
 ## Setup
 
 Prerequisites: **Python 3.11+**, **ffmpeg** (with `ffprobe`), **Tesseract**
@@ -232,9 +238,7 @@ earlier Gemini report on four YouTube videos was used to design the offline
 review cases; those four videos were not independently replayed, and the
 fixture records that.
 
-**Licence.** Not yet chosen — no `LICENSE` file is present, so default
-copyright applies and no reuse rights are granted. If this is published, add
-one before or at the same time.
+**Licence.** MIT — see [`LICENSE`](LICENSE).
 
 **Provenance.** Implementation began on 17 December 2026, inside the
 hackathon window, and the git history reflects that. Commit timestamps alone
