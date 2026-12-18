@@ -552,6 +552,19 @@ def _finish(read: CaptionRead) -> None:
         read.quality_flags.append("number_unconfirmed")
 
 
+# A card the viewer was meant to read is held on screen. At two frames a
+# second, an instruction card is caught six times or more; the sambar clip's
+# are 6, 10, 11, 12 and 16. A fixture in the room - a chalkboard on the wall
+# saying "Freshers / Coolers / Summer Beverages" - is out of focus, half
+# behind the cook, and reads differently every time, so identical reads
+# never accumulate: that one gave 1 to 4, never more.
+#
+# This matters because Tesseract made "Fry hpi", "fry", "Fry heh" and "Fry
+# hoist" of that chalkboard. Each contains a cooking verb, so each became a
+# step - thirteen of them in one video.
+INSTRUCTION_SUPPORT = 5
+
+
 def select(reads: list[CaptionRead]) -> tuple[list[CaptionRead], int]:
     """Keep what a reader could actually have meant; count what we threw away.
 
@@ -567,13 +580,25 @@ def select(reads: list[CaptionRead]) -> tuple[list[CaptionRead], int]:
     kept: list[CaptionRead] = []
     dropped = 0
     for read in reads:
-        has_content = (
-            bool(L.find_ingredients(read.text))
-            or L.has_any_word(read.text, L.ACTION_WORDS) is not None
-            or L.has_any_word(read.text, L.STATE_WORDS) is not None
-            or L.has_any_word(read.text, L.SETTING_WORDS) is not None
-            or L.is_vague(read.text) is not None
-        )
+        names = bool(L.find_ingredients(read.text))
+        vague = L.is_vague(read.text) is not None
+        verb = (L.has_any_word(read.text, L.ACTION_WORDS) is not None
+                or L.has_any_word(read.text, L.STATE_WORDS) is not None
+                or L.has_any_word(read.text, L.SETTING_WORDS) is not None)
+        if names or vague:
+            has_content = True
+        elif L.find_unit(read.text)[0] in L.COUNTED_SETTINGS:
+            # "WHISTLE" names a pressure stage even read once. It is a far
+            # more specific thing to find than a bare verb, and a kitchen
+            # set does not have one written on the wall.
+            has_content = True
+        elif verb:
+            # Nothing here but a cooking word. That is all a misread of the
+            # furniture ever has, so this one has to have been held on
+            # screen the way a card the viewer was meant to read is.
+            has_content = read.support >= INSTRUCTION_SUPPORT
+        else:
+            has_content = False
         tokens = [t for t in _norm(read.text).split() if len(t) > 1]
         legible = read.support >= 2 and read.conf >= 70 and len(tokens) >= 2
         if has_content or legible:
