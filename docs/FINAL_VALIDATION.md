@@ -7,7 +7,7 @@ Each clip ran in its own process, so nothing carried over between runs.
 
 ```bash
 .venv/bin/python -m pytest -q   # 234 passed, all offline
-                                # 208 passed / 11 skipped without sample media
+                                # 223 passed / 11 skipped without sample media
 ```
 
 ## The live Bedrock run — done, and it passed
