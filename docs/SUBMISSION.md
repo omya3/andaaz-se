@@ -96,10 +96,10 @@ truthful fallback is in the checklist.
 |---|---|
 | **Repo name** | `andaaz-se` |
 | **Visibility** | public |
-| **Branch to publish** | `master` today. Renaming to `main` is a ref rename, not a history rewrite — say if you want it |
-| **Files** | 55 tracked, 976 KB total |
+| **Branch to publish** | `master` — kept, on the team's instruction |
+| **Files** | 54 tracked, 672 KB total |
 | **Media included** | **none.** No `.mp4`, `.mov`, `.jpg`, `.png` or `.wav` is tracked at all |
-| **History** | 17 commits, 17–18 Dec 2026. Not to be rewritten |
+| **History** | all commits 17–18 Dec 2026, inside the window. Not to be rewritten |
 
 Audited over the **whole history**, not just the working tree: no AWS keys,
 no `aws_secret_access_key`, no 12-digit account id, no bucket name, no ARN,
