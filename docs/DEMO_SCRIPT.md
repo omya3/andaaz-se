@@ -104,13 +104,13 @@ Point at the sidebar tick and the usage line naming the frames and calls.
 
 ## 4 · Close (2:00 – 2:30)
 
-**On screen.** Side by side, the two versions. A caption on screen for the
-whole shot: **"Same take. Only the card is covered."**
+**On screen.** Side by side, `pour_a` and `pour_b`. A caption on screen for
+the whole shot: **"Same footage. Only the caption is covered."**
 
-> These are the same take. We filmed it once, and in the version on the
-> right we covered the card — nothing else.
+> These are the same two seconds of video. In the version on the right we
+> covered the caption — nothing else changed.
 >
-> On the left, the card is readable and you get one and a half cups of
+> On the left, the caption is readable and you get one and a half cups of
 > water, sourced to the frame it was read from. On the right, the number is
 > gone. Not guessed. Gone.
 >
@@ -127,96 +127,56 @@ whole shot: **"Same take. Only the card is covered."**
 
 | # | Shot | Source | Notes |
 |---|---|---|---|
-| 1 | Winter kitchen / grandmother, steam | **To film, or licensed stock** | 10 s, no dialogue needed |
+| 1 | Winter kitchen / grandmother, steam | **Licensed stock only** | 10 s, no dialogue. Cut it rather than use unlicensed footage |
 | 2 | Tidy recipe app | Screen recording | 3 s, any recipe site |
 | 3 | Ingredient list with pills | App, local mode | Scroll slowly |
 | 4 | Turmeric crop + correction | App review panel | Record in one take |
-| 5 | Silent clip, local → insufficient | App | **Needs the replacement clip** |
-| 6 | Silent clip, AWS on → step + question | App | **Needs the verified Bedrock run** |
+| 5 | Silent clip, local → insufficient | App, `pour_b.mp4` | ready now |
+| 6 | Silent clip, AWS on → step + question | App, `pour_b.mp4` | **needs the approved Bedrock run** |
 | 7 | Sidebar tick + usage line | App | 3 s, must be legible |
-| 8 | Label visible vs hidden, side by side | Edited | 8 s split screen, **new clip only** |
+| 8 | Label visible vs hidden, side by side | `pour_a` / `pour_b` | 8 s split screen |
 
-## The clip — blocking, and the only thing that is
+## The footage: existing clips only
 
-The development clips `pour_a.mp4` / `pour_b.mp4` are cut from a third-party
-YouTube video and carry a visible channel watermark plus a black rectangle
-where we covered the caption. They stay as the regression fixture — that
-watermark is the exact shape that caused the bug, and
-`tests/test_silent_pour.py` replays it. **They must not appear in the public
-demo.**
+**We are not filming anything.** The demo uses the clips we already have.
 
-### What to film
+| section | clip | why it works |
+|---|---|---|
+| caption-led quantities, correction | `sambar_clip.mp4` | 26 events, 14 sourced quantities, 5 open questions, 5 checkpoint photos |
+| local vs AWS on a silent clip | `pour_b.mp4` | local returns *insufficient*; nothing to read, nobody listened |
+| the controlled pair | `pour_a.mp4` / `pour_b.mp4` | same two seconds, the caption covered in one |
 
-**One take, 8–10 seconds, on a phone held still.**
+All of it is third-party YouTube footage. **Read
+[FOOTAGE.md](FOOTAGE.md) before recording** — the licensing question is
+open, and the hackathon rules ask for "a credit and a licence that allows
+you to use it". A credit we can give; a licence we do not yet have.
 
-- A pot of any yellow grain — dal, rice, moong.
-- A plain glass jug or tumbler of water.
-- A handwritten card propped in frame reading **`WATER - 1.5 cup`**: block
-  capitals, thick marker, flat to the camera, in shot for the whole pour.
-- Pour the water in. No voices.
+Nothing in this script claims we recorded any of it, and nothing in the
+voiceover should either.
 
-The **jug, the pour and the pot must stay visible throughout** — those are
-what Bedrock has to see in the covered version, and they are the whole
-point of that half of the demo. Put the card somewhere it can be covered
-by a rectangle without hiding any of them: beside the pot, not in front of
-it.
-
-Eight to ten seconds, because the vision branch plans one request per
-twelve-second window. Longer plans two, and the approval is written for
-one.
-
-### The two versions
-
-Both come from that single take. Say so on screen and in the voiceover.
-
-- **A — labelled.** The take as filmed. Local OCR reads the card and
-  publishes `1.5 cup water`.
-- **B — covered.** The same frames with **only the card covered**. Local
-  OCR has nothing to read, and Bedrock is what finds the pour.
-
-Identical footage, one difference, which is the entire argument: the number
-disappears when its source does, rather than being guessed. Same controlled
-pair as `pour_a` / `pour_b`, but ours to publish.
-
-Strip audio from **both** exports; keep the original recording untouched as
-the master.
+Verify the pair still behaves before you record:
 
 ```bash
-# A - labelled, audio stripped, original left alone
-ffmpeg -i <original> -an -c:v libx264 -crf 20 samples/pour_label.mp4
-
-# B - the same take with only the card covered.
-# Adjust x/y/w/h to the card; check it covers nothing else.
-ffmpeg -i samples/pour_label.mp4 \
-       -vf "drawbox=x=W*0.30:y=H*0.74:w=W*0.40:h=H*0.14:color=black@1:t=fill" \
-       -an -c:v libx264 -crf 20 samples/pour_covered.mp4
+.venv/bin/python scripts/prepare_demo_clip.py samples/pour_a.mp4 samples/pour_b.mp4
 ```
 
-Then check the rectangle covers the card and nothing else:
-
-```bash
-ffmpeg -i samples/pour_covered.mp4 -frames:v 1 -ss 4 /tmp/check.jpg
+```
+labelled    publishes [('water', '1.5', 'cup')]   PASS
+covered     publishes nothing                      PASS
+covered     identifies nothing                     PASS
 ```
 
-### Then, before anyone calls AWS
+It exits non-zero if any of the three fails, and makes no network call.
 
-```bash
-.venv/bin/python scripts/prepare_demo_clip.py \
-    samples/pour_label.mp4 samples/pour_covered.mp4
-```
+### What not to show
 
-It runs **both** versions through the real pipeline with the cloud off,
-prints the two local results side by side — the labelled one should publish
-`1.5 cup water`, the covered one should publish nothing — and writes out the
-exact frames a Bedrock request would carry for the covered version, so the
-approval is given against the images themselves.
-
-It makes no network call. Audio is stripped and the original is left alone
-if either file still has a track.
-
-**It should also be committed to the repository.** It is ours, it is small,
-and it turns "bring your own video" into "clone this and run the exact
-demo".
+- **Gajar Ka Halwa has no checkpoint photos.** All five of its steps are
+  ingredient additions, and photos attach to action steps. It is a good
+  recipe to show as a list, a poor one to show as a photo story.
+- **The full sambar video runs two recipes at once** — the sambar and the
+  masala powder — and the app does not separate them. Do not scroll through
+  all 52 steps on camera; it invites the question we cannot yet answer.
+  `sambar_clip.mp4` is the 120-second cut and does not have this problem.
 
 ## Screen states to record
 

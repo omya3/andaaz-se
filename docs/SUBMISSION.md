@@ -39,7 +39,9 @@ quantity on its own and it is never allowed to name an ingredient into the
 recipe. The model says "water". That goes to the cook as a question and stays
 out of the step.
 
-**Measured, on a 120 s development clip, read locally:** 20/20 ingredients
+**Measured, on the one clip we have a hand-marked reference for** (120 s,
+read locally — the two full videos have no independent reference, so we
+quote no figures for them): 20/20 ingredients
 placed in the right step, 14 of 18 stated quantities published correctly and
 18 of 18 after the open questions are answered, with **zero wrong values and
 zero output that no source supports** in both passes. The evidence we have
@@ -86,6 +88,9 @@ Every claim above, and whether a test backs it.
 | 20/20, 14/18 → 18/18, zero wrong | `scripts/score_clip.py` | verified offline |
 | Coverage gain, not accuracy gain | replay of saved runs | verified offline |
 | 202 tests offline | `pytest -q` | verified offline |
+| No wrong value on any of 7 videos | `docs/FINAL_VALIDATION.md` | verified, 2 claims frame-checked |
+| Repeated additions stay separate | full sambar: 4 coconut-oil additions | verified offline |
+| Set decoration never becomes a step | Gajar Ka Halwa: 22 events to 5 | verified offline |
 | Transcribe unverified | stated as a limitation | honest by construction |
 
 **Do not promote the one "needs the fresh run" line to verified until a live
@@ -134,10 +139,10 @@ covers the architecture, so nothing was lost. It stays in history.
    show it is not a special case. Kept, on the team's instruction: it is a
    real recorded response, and editing it would make it not one.
 
-**Once the team-owned pour clip exists it should be committed.** Ten seconds
-at ~1–2 MB is small enough to ship, it is ours, and it turns "bring your own
-video" into "clone this and run the exact demo". That is worth more to a
-judge than anything else we could add this weekend.
+**No footage is being filmed.** The team has decided to finish with the
+clips we already have, so the repository stays media-free and the demo uses
+third-party footage. The licensing question that creates is set out in
+[FOOTAGE.md](FOOTAGE.md) and is not yet resolved.
 
 ### After approval, verify
 
@@ -158,7 +163,7 @@ judge than anything else we could add this weekend.
 - [ ] No `.env`, no credentials, no sample media *(audited clean)*
 
 ### Demo video
-- [ ] Replacement silent clip filmed (team-owned, no watermark)
+- [ ] Footage licensing decided — see FOOTAGE.md
 - [ ] Both clips pre-processed before recording
 - [ ] Recorded at 1280×720+, light theme
 - [ ] Under 3:00
@@ -183,15 +188,13 @@ judge than anything else we could add this weekend.
 
 ## Who does what
 
-Three people, two days. The clip is the dependency for two of the three
-tracks, so whoever is nearest a kitchen films it first.
+Three people, two days. Nothing is being filmed, so the only thing blocking
+track 1 is one approval.
 
 ### Track 1 — app verification
 *Blocked on: the clip, then one approval.*
 
-- [ ] Film the pour, one take, card in frame (see `docs/DEMO_SCRIPT.md`)
-- [ ] Make version B by blacking out the card
-- [ ] `scripts/prepare_demo_clip.py` on version B → baseline + frames
+- [x] Clips chosen: `pour_a.mp4` / `pour_b.mp4`, verified as a pair
 - [ ] Get approval for one Bedrock Converse request
 - [ ] Run it; record calls made, frames sent, result
 - [ ] Check all four pass conditions, UI **and** exported JSON
@@ -207,13 +210,13 @@ tracks, so whoever is nearest a kitchen films it first.
 - [ ] Confirm eligibility: no code predates 17 Dec 08:00 IST
 - [x] Create the public repo, push `master`
 - [x] Verify signed-out, README renders, no `.env` listed
-- [ ] Commit the team-owned clip once it exists
 
 ### Track 3 — recording and submission
 *Can start now on states A, B, C; D–H need track 1.*
 
 - [ ] Record states A, B, C (caption clip — ready today)
 - [ ] Record D–H once the Bedrock run is verified
+- [ ] Credit both source channels on screen and in the description
 - [ ] Edit to under 3:00, check text is legible at 720p
 - [ ] Upload to YouTube, public or unlisted
 - [ ] Verify the link signed out
