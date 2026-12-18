@@ -169,6 +169,20 @@ STATE_WORDS = [
 SETTING_WORDS = ["whistle", "flame", "heat", "pressure", "lid", "medium",
                  "low", "high", "oven", "preheat", "degrees"]
 
+# Words that name a thing you make separately and then use. A card carrying
+# one of these, with no amount and no verb, is a heading for a component
+# rather than a step in the one in progress - "Homemade Masala Making"
+# before a video stops cooking sambar and starts making the powder for it.
+#
+# These are kinds of preparation, not dishes. Nothing here names a recipe,
+# and nothing here is keyed to a video we have.
+COMPONENT_MARKERS = [
+    "making", "preparation", "preparing", "prepare", "recipe",
+    "powder", "paste", "masala", "chutney", "batter", "dough",
+    "stuffing", "filling", "marinade", "syrup", "tempering", "tadka",
+    "base", "gravy", "sauce", "dressing", "garnish", "topping",
+]
+
 PREP_WORDS = [
     "chopped", "cubed", "sliced", "diced", "grated", "minced", "rinsed",
     "washed", "soaked", "boiled", "roasted", "ground", "crushed", "peeled",
@@ -414,6 +428,9 @@ CONFUSIONS = [
     ("l", "t"), ("l", "i"), ("l", "1"), ("i", "t"), ("n", "h"), ("m", "rn"),
     ("o", "0"), ("s", "5"), ("c", "e"), ("f", "t"), ("u", "v"), ("a", "o"),
     ("g", "9"), ("b", "6"), ("r", "n"), ("w", "v"),
+    # Measured on real cards: "Desi Ghee" read as "Desi Chee", "1 tbsp"
+    # read as "1 thsp" and as "1 Ubsp".
+    ("c", "g"), ("h", "b"), ("u", "t"), ("d", "a"), ("k", "h"),
 ]
 _SWAPS: set[frozenset] = {frozenset(pair) for pair in CONFUSIONS}
 
@@ -461,3 +478,41 @@ def near_word_numbers(text: str) -> list[tuple[str, str]]:
             if (word, number) not in found:
                 found.append((word, number))
     return found
+
+
+# Only words this long are worth proposing a correction for. Below it the
+# confusion map matches almost anything.
+MIN_NEAR_LEN = 4
+
+
+def near_vocabulary(text: str, vocabulary: dict[str, list[str]]
+                    ) -> list[tuple[str, str, str]]:
+    """Words in `text` that may be misreads of something in `vocabulary`.
+
+    Returns (word as read, the alias it may be, the canonical name). Used
+    for ingredient names and unit words, the same way `near_word_numbers`
+    is used for numbers, and with the same rule: these are candidates put
+    to the cook, never a correction applied behind their back.
+    """
+    known = {alias.lower() for aliases in vocabulary.values()
+             for alias in aliases}
+    found: list[tuple[str, str, str]] = []
+    for word in re.findall(r"[^\W\d_]+", normalise(text).lower()):
+        if len(word) < MIN_NEAR_LEN or word in known:
+            continue
+        for canon, aliases in vocabulary.items():
+            for alias in aliases:
+                low = alias.lower()
+                if len(low) < MIN_NEAR_LEN or " " in low:
+                    continue
+                if _within_swaps(word, low) and (word, low, canon) not in found:
+                    found.append((word, low, canon))
+    return found
+
+
+def near_ingredients(text: str) -> list[tuple[str, str, str]]:
+    return near_vocabulary(text, INGREDIENTS)
+
+
+def near_units(text: str) -> list[tuple[str, str, str]]:
+    return near_vocabulary(text, UNIT_ALIASES)

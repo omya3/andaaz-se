@@ -39,9 +39,10 @@ quantity on its own and it is never allowed to name an ingredient into the
 recipe. The model says "water". That goes to the cook as a question and stays
 out of the step.
 
-**Measured, on the one clip we have a hand-marked reference for** (120 s,
-read locally — the two full videos have no independent reference, so we
-quote no figures for them): 20/20 ingredients
+**Measured against the one hand-marked reference we have** — a 120 s clip,
+read locally. This is the only number in this submission that is a
+measurement. The other six recordings have no reference, so what we report
+for them is what we inspected, not a score: 20/20 ingredients
 placed in the right step, 14 of 18 stated quantities published correctly and
 18 of 18 after the open questions are answered, with **zero wrong values and
 zero output that no source supports** in both passes. The evidence we have
@@ -88,7 +89,7 @@ Every claim above, and whether a test backs it.
 | 20/20, 14/18 → 18/18, zero wrong | `scripts/score_clip.py` | verified offline |
 | Coverage gain, not accuracy gain | replay of saved runs | verified offline |
 | 202 tests offline | `pytest -q` | verified offline |
-| No wrong value on any of 7 videos | `docs/FINAL_VALIDATION.md` | verified, 2 claims frame-checked |
+| No wrong value found on 7 videos | `docs/FINAL_VALIDATION.md` | **spot-checked, not a benchmark** |
 | Repeated additions stay separate | full sambar: 4 coconut-oil additions | verified offline |
 | Set decoration never becomes a step | Gajar Ka Halwa: 22 events to 5 | verified offline |
 | Transcribe unverified | stated as a limitation | honest by construction |

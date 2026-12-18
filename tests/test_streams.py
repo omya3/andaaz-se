@@ -504,3 +504,73 @@ def test_a_failed_service_is_named_in_the_reason_too():
     run = assemble(WRITTEN + SPEECH, duration=60_000, branches=broken)
     assert run.result_kind == "partial"
     assert "nobody looked at the pictures" in run.reason
+
+
+# --- a video that makes two things -----------------------------------------
+
+def heading(rid, ms, text):
+    return burned_in(rid, ms, text, support=5, numeric_support=5)
+
+
+TWO_COMPONENTS = [
+    burned_in("c1", 10_000, "TOOR DAL - half cup"),
+    burned_in("c2", 20_000, "WATER - 2 cup"),
+    burned_in("c3", 30_000, "MIX WELL"),
+    heading("h1", 60_000, "Homemade Masala Making"),
+    burned_in("c4", 70_000, "DRIED RED CHILLI - 100 grams"),
+    burned_in("c5", 80_000, "CORIANDER SEEDS - 1 cup"),
+]
+
+
+def test_a_second_preparation_is_detected_and_labelled():
+    run = assemble(TWO_COMPONENTS, duration=100_000)
+    by_name = {u.name: e.component
+               for e in run.events for u in e.uses}
+    assert by_name["toor dal"] == "", "the dish itself carries no heading"
+    assert by_name["water"] == ""
+    assert by_name["chilli"] == "Homemade Masala Making"
+    assert by_name["coriander"] == "Homemade Masala Making"
+
+
+def test_the_boundary_is_put_to_the_cook_rather_than_asserted():
+    run = assemble(TWO_COMPONENTS, duration=100_000)
+    asked = [q for q in run.questions if q.field_path.startswith("component.")]
+    assert len(asked) == 1
+    assert "separate preparation" in asked[0].prompt
+    assert [o.value for o in asked[0].options] == ["Homemade Masala Making", ""]
+
+
+def test_saying_no_puts_the_steps_back_in_one_recipe():
+    run = assemble(TWO_COMPONENTS, duration=100_000)
+    question = next(q for q in run.questions
+                    if q.field_path.startswith("component."))
+    no = next(o for o in question.options if o.value == "")
+    assert timeline.answer(run, question.id, no)
+    assert all(e.component == "" for e in run.events)
+
+
+def test_chronology_and_evidence_survive_the_grouping():
+    run = assemble(TWO_COMPONENTS, duration=100_000)
+    times = [e.start_ms for e in run.events]
+    assert times == sorted(times), "steps stay in the order they happened"
+    for event in run.events:
+        assert event.evidence_ids, "every step keeps its sources"
+    chilli = next(u for e in run.events for u in e.uses if u.name == "chilli")
+    assert (chilli.amount.value, chilli.amount.unit) == ("100", "g")
+
+
+def test_a_single_recipe_gets_no_headings_and_no_question():
+    run = assemble(WRITTEN + SPEECH, duration=60_000)
+    assert all(e.component == "" for e in run.events)
+    assert not [q for q in run.questions
+                if q.field_path.startswith("component.")]
+
+
+def test_an_ingredient_that_happens_to_say_powder_is_not_a_heading():
+    """"Cardamom Powder" is a thing you add, not a thing you make."""
+    run = assemble([
+        burned_in("p1", 10_000, "TOOR DAL - half cup"),
+        burned_in("p2", 40_000, "Cardamom Powder"),
+        burned_in("p3", 50_000, "WATER - 2 cup"),
+    ], duration=70_000)
+    assert all(e.component == "" for e in run.events)

@@ -220,6 +220,9 @@ class Event:
     parameters: list[Claim] = field(default_factory=list)
     checkpoint_frame_id: Optional[str] = None
     order_flags: list[str] = field(default_factory=list)
+    # The component this step belongs to, when the video makes more than one
+    # thing. Empty means the dish itself.
+    component: str = ""
 
 
 @dataclass

@@ -17,7 +17,7 @@ from typing import Optional
 from . import decide as D
 from . import lexicon as L
 from . import quantities as Q
-from .attach import attach
+from .attach import Mention, attach
 from .models import (
     Alternative, Claim, Evidence, Event, IngredientUse, Question, Recipe,
     Ingredient, Step, Checkpoint, Run,
@@ -156,6 +156,8 @@ class _Slot:
     readings: dict[str, list[D.Reading]] = field(default_factory=dict)
     preparation: dict[str, str] = field(default_factory=dict)
     params: dict[str, list[D.Reading]] = field(default_factory=dict)
+    # Subjects whose name is a guess at a misread word, not something read.
+    uncertain: set = field(default_factory=set)
 
     def note_record(self, item: Evidence) -> None:
         if all(r.id != item.id for r in self.records):
@@ -236,8 +238,20 @@ def _gather(ordered: list[Evidence], stage_of: dict[str, int],
             # instruction, and turning it into a second addition would put
             # the dal in the recipe twice.
             mentions = []
+        guessed = ""
+        if not mentions:
+            # Nothing we recognise, but an amount and a word that is one or
+            # two look-alike characters from an ingredient we know. "1 thsp
+            # Desi Chee" is a tablespoon of ghee, and we are not going to
+            # say so on our own.
+            maybe = _maybe_ingredient(item, leftover)
+            if maybe is not None:
+                guessed, mentions, leftover = maybe
+
         slot = (_addition_slot(slots, mentions, item, stage) if mentions
                 else _instruction_slot(slots, item, stage))
+        if guessed:
+            slot.uncertain.add(guessed)
         slot.note_record(item)
         for mention in mentions:
             # A mention with no readable amount still joins the readings, so
@@ -286,6 +300,31 @@ def _about_not_added(item: Evidence, mentions) -> bool:
         return False
     return bool(L.has_any_verb(item.raw, L.ACTION_WORDS)
                 or L.has_any_word(item.raw, L.STATE_WORDS))
+
+
+def _maybe_ingredient(item: Evidence, leftover):
+    """An ingredient a couple of bad characters away, offered as a guess.
+
+    Only when there is exactly one candidate, there is an amount for it to
+    be an amount of, and the line is not an instruction. One candidate
+    matters: two means we cannot tell, and a coin toss is not a reading.
+    """
+    amounts = [a for a in leftover if a.kind in ("quantity", "count")]
+    if not amounts:
+        return None
+    if L.has_any_verb(item.raw, L.ACTION_WORDS) \
+            or L.has_any_word(item.raw, L.STATE_WORDS):
+        return None
+    candidates = L.near_ingredients(item.raw)
+    names = {canon for _word, _alias, canon in candidates}
+    if len(names) != 1:
+        return None
+    word, _alias, canon = candidates[0]
+    mention = Mention(name=canon, raw_span=item.raw.strip(),
+                      amount=amounts[0],
+                      preparation=", ".join(L.preparation_words(item.raw)))
+    rest = [a for a in leftover if a is not amounts[0]]
+    return f"{canon}|{word}", [mention], rest
 
 
 def _new_slot(slots: list[_Slot], kind: str, item: Evidence,
@@ -356,11 +395,21 @@ def build_events(evidence: list[Evidence],
         )
         for name in slot.order:
             decision = D.decide(slot.readings.get(name, []))
+            claim = decision.to_claim(kind=_claim_kind(decision),
+                                      role="ingredient_use")
+            read_as = next((g.split("|", 1)[1] for g in slot.uncertain
+                            if g.split("|", 1)[0] == name), "")
+            if read_as:
+                # We are guessing what this is. An amount of something we
+                # cannot name is not a measurement of anything.
+                claim.status = "review"
+                claim.value = claim.range = None
+                claim.note = (f'the card reads "{read_as}", which may be '
+                              f'{name}')
             use = IngredientUse(
                 name=name,
-                amount=decision.to_claim(kind=_claim_kind(decision),
-                                         role="ingredient_use"),
-                identity_status="stated",
+                amount=claim,
+                identity_status="uncertain" if read_as else "stated",
                 name_evidence_ids=_who_named(slot.records, name),
                 preparation=slot.preparation.get(name, ""),
                 event_id=event.id,
@@ -384,7 +433,9 @@ def build_events(evidence: list[Evidence],
         events.append(event)
 
     _add_visible_actions(events, ordered, stage_of)
-    return sorted(events, key=lambda e: (e.start_ms or 0, e.id))
+    events = sorted(events, key=lambda e: (e.start_ms or 0, e.id))
+    assign_components(events, component_headings(evidence, roles, stage_of))
+    return events
 
 
 def _claim_kind(decision: D.Decision) -> str:
@@ -484,6 +535,99 @@ def _safe_text(raw: str, allowed: set[str], superseded: set[str]) -> str:
 
 ADDING = ["add", "adding", "pour", "pouring", "sprinkle", "sprinkling",
           "drop", "dropping", "put", "putting", "tip", "tipping"]
+
+
+# A heading has to be followed by something, or it is not a heading. Within
+# this long, and at least one ingredient card.
+COMPONENT_LOOKAHEAD_MS = 60_000
+
+
+# A heading has to read like words. "recipe Is c" contains "recipe" and is
+# a bad read of something else.
+HEADING_WORDS = 2
+HEADING_WORD_LEN = 3
+
+
+def component_headings(evidence: list[Evidence],
+                       roles: dict[str, str] | None = None,
+                       stage_of: dict[str, int] | None = None
+                       ) -> list[tuple[int, str]]:
+    """Cards that announce a separate preparation, in time order.
+
+    A long video often makes two things: the dish, and something that goes
+    into it. The sambar video cooks a sambar for two and a half minutes and
+    then starts making the masala powder from scratch - 100 g of dried red
+    chilli, which is right for the powder and alarming in the sambar.
+    Presenting them as one sequence is not a wrong number, it is a wrong
+    recipe.
+
+    A heading names a kind of preparation, carries no amount and no verb,
+    and is followed by ingredients. Nothing here knows a dish name.
+    """
+    roles = roles if roles is not None else roles_for(evidence)
+    if stage_of is None:
+        parts = sections(evidence, roles)
+        stage_of = assign_stages(evidence, parts, roles)
+    ordered = sorted(evidence, key=lambda e: (e.time_ms or 0, e.id))
+    found: list[tuple[int, str]] = []
+    for item in ordered:
+        if item.source == "visual":
+            continue
+        if stage_of.get(item.id, 0) == 0:
+            # Opening titles name the dish and whatever else the channel
+            # wants to advertise. They head nothing.
+            continue
+        marker = L.has_any_word(item.raw, L.COMPONENT_MARKERS)
+        if not marker:
+            continue
+        words = [w for w in L.fold_punctuation(item.raw).split()
+                 if len(w) >= HEADING_WORD_LEN and not any(c.isdigit() for c in w)]
+        if len(words) < HEADING_WORDS:
+            continue
+        if L.find_ingredients(item.raw):
+            # "Cardamom Powder" is a thing you add, not a thing you make.
+            # A heading names a kind of preparation and no ingredient we
+            # know; that is what keeps "powder" from swallowing every
+            # ground spice in the lexicon.
+            continue
+        mentions, leftover = attach(item.raw)
+        if any(m.amount is not None and m.amount.is_numeric for m in mentions) \
+                or leftover:
+            continue        # it carries an amount, so it is an ingredient card
+        if L.has_any_verb(item.raw, L.ACTION_WORDS) \
+                or L.has_any_word(item.raw, L.STATE_WORDS):
+            continue        # it tells you to do something, so it is a step
+        when = item.time_ms or 0
+        follows = [o for o in ordered
+                   if (o.time_ms or 0) > when
+                   and (o.time_ms or 0) - when <= COMPONENT_LOOKAHEAD_MS
+                   and roles.get(o.id) == "ingredient"]
+        if not follows:
+            continue        # a heading with nothing under it heads nothing
+        name = " ".join(item.raw.split())
+        if found and when - found[-1][0] < SAME_ADDITION_MS:
+            continue        # one heading read twice
+        found.append((when, name))
+    return found
+
+
+def assign_components(events: list[Event],
+                      headings: list[tuple[int, str]]) -> None:
+    """Label each step with the preparation it belongs to.
+
+    Chronology is untouched: the steps stay in the order they happened and
+    keep their own timestamps. This only says which of the things being made
+    each one is part of.
+    """
+    if not headings:
+        return
+    for event in events:
+        when = event.start_ms or 0
+        current = ""
+        for start, name in headings:
+            if when >= start:
+                current = name
+        event.component = current
 
 
 def _add_visible_actions(events: list[Event], ordered: list[Evidence],
@@ -715,6 +859,9 @@ def questions_for(events: list[Event], evidence: list[Evidence],
             if use.identity_status == "unknown":
                 found.append(_what_went_in(event, use, by_id))
                 continue
+            if use.identity_status == "uncertain":
+                found.append(_is_it(event, use, by_id, when_of))
+                continue
             if use.amount.status not in ("review", "conflict"):
                 continue
             sources = use.amount.evidence_ids
@@ -744,6 +891,25 @@ def questions_for(events: list[Event], evidence: list[Evidence],
                 ),
             ))
 
+    for name in dict.fromkeys(e.component for e in events if e.component):
+        first = min((e for e in events if e.component == name),
+                    key=lambda e: e.start_ms or 0)
+        path = f"component.{name}"
+        found.append((
+            90,     # just below an unknown ingredient, above a shaky number
+            Question(
+                id=_field_id(path), field_path=path,
+                prompt=f"At {_stamp(first.start_ms)}, does a separate "
+                       f"preparation start here?",
+                options=[Alternative(source_id="", raw=f"yes, {name}",
+                                     value=name),
+                         Alternative(source_id="", raw="no, same recipe",
+                                     value="")],
+                source_ids=list(first.evidence_ids[:1]),
+                why="a card here names a preparation rather than a step",
+            ),
+        ))
+
     found.sort(key=lambda pair: (-pair[0], pair[1].id))
     questions = [question for _weight, question in found]
     return questions[:limit] if limit else questions
@@ -767,6 +933,31 @@ def carry_answers(previous: list[Question],
         out.append(question)
     # An answered question whose field no longer exists still happened.
     return out + list(answered.values())
+
+
+def _is_it(event: Event, use: IngredientUse, by_id: dict,
+           when_of) -> tuple[int, Question]:
+    """Ask whether a word we could not read is the ingredient it resembles.
+
+    The name came from the shape of the characters, not from reading them,
+    so it is a question before it is anything else. Until it is answered the
+    step names the guess and measures nothing.
+    """
+    sources = use.name_evidence_ids
+    record = by_id.get(sources[0]) if sources else None
+    read_as = record.raw.strip() if record is not None else ""
+    path = f"{event.id}.uses.{use.name}.name"
+    return (
+        95,     # below "we have no idea", above a disputed number
+        Question(
+            id=_field_id(path), field_path=path,
+            prompt=f"At {_stamp(when_of(sources))}, the card reads "
+                   f"\u201c{read_as}\u201d. Is that {use.name}?",
+            options=[Alternative(source_id=sources[0] if sources else "",
+                                 raw=f"yes, {use.name}", value=use.name)],
+            source_ids=sources, why=use.amount.note,
+        ),
+    )
 
 
 def _ask_about(parameter: Claim) -> str:
@@ -1039,6 +1230,14 @@ def answer(run: Run, question_id: str, choice: Optional[Alternative],
             event.action = instruction_for(event)
             _recheck(run)
             return True
+
+    if question.field_path.startswith("component."):
+        was = question.field_path.split(".", 1)[1]
+        keep = choice.value if choice is not None else ""
+        for event in run.events:
+            if event.component == was:
+                event.component = keep
+        return True
     return False
 
 

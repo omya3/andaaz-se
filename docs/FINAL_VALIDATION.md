@@ -9,6 +9,29 @@ Each clip ran in its own process, so nothing carried over between runs.
 .venv/bin/python -m pytest -q          # 202 passed, all offline
 ```
 
+## The live Bedrock run — done, and it passed
+
+One Converse request, as approved, on `pour_b.mp4`.
+
+```
+usage   bedrock_calls 1, images_sent 1, attempts_left 18
+        input_tokens 1087, output_tokens 88
+speech  skipped - "this file has no audio track"  (no upload possible)
+```
+
+| criterion | result |
+|---|---|
+| detects the pouring action | yes — one `visual_only` step |
+| links a frame that shows it | yes — `f00002` at 1.00 s, checkpoint photo written and inspected |
+| liquid identity unresolved | yes — `not identified`, `identity_status=unknown` |
+| no unsupported quantity | yes — 0 published, validation reports no problems |
+| asks the right question | yes — *"At 0:01, what went into the pan?"*, offering the model's "water" as a labelled candidate |
+| watermark suppressed | yes — `hebbars kitchen` classified as a note, in no step |
+| UI and JSON agree | yes — export carries no path, no credential, no published value |
+
+The model said *"Pouring water into a pot"*. The word "water" appears in the
+evidence and in the question. It does not appear in the step.
+
 ## What ran
 
 | video | length | audio | result | events | published | questions |
@@ -136,17 +159,30 @@ were furniture.
 any video. `pour_b`'s `hebbars kitchen` watermark is classified as a note
 and excluded; this is pinned by 13 tests in `tests/test_silent_pour.py`.
 
-### 7. Multiple recipe components
+### 7. Multiple recipe components — **fixed since the first pass**
 
-Partly. The full sambar video contains **two recipes** — the sambar, and the
-homemade masala powder made from scratch. The app picks up both and keeps
-them in separate stages (1–6 sambar, 7–9 powder), but **presents them as one
-sequence**. It does not say "these nine stages are two different things". A
-reader following it straight through would add 100 g of dried red chilli to
-their sambar.
+The full sambar video contains **two recipes**: the sambar, and the homemade
+masala powder made from scratch. It used to present them as one sequence, so
+a reader following it straight through would add 100 g of dried red chilli
+to their sambar. Every number was sourced and correct; the structure
+misled.
 
-This is the most significant unfixed gap. It is not a wrong value — every
-number is sourced and correct — but the structure misleads.
+A component heading is now detected generically — a card that names a kind
+of preparation, carries no amount and no verb, names no ingredient we know,
+reads like words, and is followed by ingredient cards. No dish name, file
+name or timestamp is special-cased. On the full sambar it finds exactly one:
+
+```
+--- (the dish itself) ---        16.0s - 133.0s   sambar
+--- Homemade Masala Making ---  148.5s - 226.5s   including the 100 g chilli
+```
+
+and on every single-recipe video it finds none. The boundary is **put to the
+cook rather than asserted**: *"At 2:28, does a separate preparation start
+here?"* Answering "no, same recipe" puts the steps back into one sequence.
+
+Chronology, evidence and timestamps are untouched — the labelling only says
+which of the things being made each step belongs to.
 
 ### 8. Source photographs and timestamps
 
@@ -188,18 +224,20 @@ misreading stays visible underneath.
 
 ## Known limitations
 
-- **Two recipes in one video are not separated.** Dimension 7 above. The
-  biggest honest gap.
 - **An unreadable amount asks nothing unless it looks like a number.**
   `f We tsp Cardamom Powder` yields status `unknown` and no question,
   because the near-miss machinery only covers number *words*. A cook gets
   "amount not settled" and no prompt.
-- **Character misreads lose whole ingredients.** Verified: the halwa card
-  `1 tbsp Desi Ghee` is read as `1 thsp Desi Chee`, so **ghee is missing
-  from the halwa recipe entirely**. Two character errors, in the unit and
-  the name. Nothing wrong is published — it is a safe miss — but it is a
-  miss of an otherwise perfectly legible quantity. `1 Ubsp Pista, chopped`
-  is lost the same way (pista is also not in the lexicon).
+- **Character misreads: partly recovered.** The halwa card `1 tbsp Desi
+  Ghee` reads as `1 thsp Desi Chee`. A word within two look-alike character
+  swaps of an ingredient we know is now offered as a **candidate**, so the
+  step appears as *"Add ghee (amount not settled)"* and the cook is asked
+  *"the card reads '1 thsp Desi Chee'. Is that ghee?"* — with the amount
+  withheld, because an amount of something we cannot name is not a
+  measurement. It is never promoted automatically.
+  **`1 Ubsp Pista, chopped` is still lost**: pista is not in the lexicon at
+  all, so there is nothing to be a near miss of. No amount of OCR
+  correction recovers a word we have never heard of.
 - **Ingredients outside the lexicon are only recovered in card shape.**
   `BUTTER - 100 g` works; `100 g butter` does not.
 - **No checkpoint photos on addition-only videos.** Dimension 8.

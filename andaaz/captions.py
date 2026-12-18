@@ -669,6 +669,12 @@ def tag_role(text: str) -> str:
         return "state"
     if ingredients or mentions:
         return "ingredient_mention"
+    if has_amount and len({c for _w, _a, c in L.near_ingredients(low)}) == 1:
+        # An amount, and one word a couple of look-alike characters from an
+        # ingredient we know. "1 thsp Desi Chee" is a tablespoon of ghee.
+        # Calling it a mention is what gets it as far as being asked about;
+        # it is never published on this basis.
+        return "ingredient_mention"
     return "note"
 
 

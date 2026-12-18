@@ -176,6 +176,11 @@ from the reference — what a cook gets after a minute in the review panel.
 Both whistle cards are missed by local OCR; that is the honest result and it
 is why the Bedrock branch exists.
 
+**This is the only clip we have an independent reference for**, so it is the
+only one we quote figures from. Six other recordings have been run and
+inspected — see [FINAL_VALIDATION.md](docs/FINAL_VALIDATION.md) — but
+inspecting output is not measuring it, and nothing there is a score.
+
 One clip, English captions, and the preprocessing was chosen after looking at
 this footage. It says nothing about Hindi OCR, code-switched speech, or a
 noisy kitchen. `docs/ACCURACY_REPORT.md` has the full before/after and the

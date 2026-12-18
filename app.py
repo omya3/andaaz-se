@@ -314,10 +314,21 @@ def render(run: Run) -> None:
     st.caption(tally(run))
 
     st.subheader("Ingredients")
+    parts = dict.fromkeys(e.component for e in run.events if e.uses)
+    if len(parts) > 1:
+        st.caption(
+            "This video makes more than one thing. The headings below say "
+            "which preparation each ingredient belongs to — check them "
+            "before you shop."
+        )
     for stage in dict.fromkeys(e.stage for e in run.events if e.uses):
         st.markdown(f'<div class="stage-head">{esc(stage)}</div>',
                     unsafe_allow_html=True)
         for event in [e for e in run.events if e.stage == stage and e.uses]:
+            if event.component:
+                st.markdown(f'<span class="why">for the '
+                            f'{esc(event.component)}</span>',
+                            unsafe_allow_html=True)
             for use in event.uses:
                 claim = use.amount
                 st.markdown(
@@ -339,7 +350,18 @@ def render(run: Run) -> None:
                                 unsafe_allow_html=True)
 
     st.subheader("Method")
+    shown_component = None
     for number, event in enumerate(run.events, start=1):
+        if event.component != shown_component:
+            shown_component = event.component
+            if shown_component:
+                st.markdown(
+                    f'<div class="stage-head">{esc(shown_component)} '
+                    f'&mdash; made separately</div>',
+                    unsafe_allow_html=True)
+            elif number > 1:
+                st.markdown('<div class="stage-head">the dish itself</div>',
+                            unsafe_allow_html=True)
         seen_only = "visual_only" in event.order_flags
         tag = ('<span class="pill seen">Seen only</span>' if seen_only else "")
         st.markdown(
