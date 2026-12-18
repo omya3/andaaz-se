@@ -12,28 +12,105 @@ someone showed instead of told gets the actual frame from the video, so you
 can see what they meant. And everything it could not read stays blank, with
 a question attached, instead of being filled in with a plausible number.
 
-## It runs on a laptop with no account
+## Setup
 
-A lot of Indian cooking videos have no narration. The instructions are drawn
-onto the picture and the soundtrack is music, so a speech-to-text service has
-nothing to work with — the recipe is sitting in the pixels.
-
-So the first pass is entirely local: `ffprobe` to see what is in the file,
-one sequential decode at 2 fps, Tesseract over prepared frames, and the
-matching done in Python. No credentials, no upload, nothing billed.
+Prerequisites: **Python 3.11+**, **ffmpeg** (with `ffprobe`), **Tesseract**
+with at least the `eng` language pack. On macOS:
 
 ```bash
 brew install ffmpeg tesseract
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-python scripts/smoke_test.py --offline                 # what this machine can do
-python scripts/smoke_test.py --offline samples/clip.mp4
-streamlit run app.py
 ```
 
-AWS branches switch on when they are configured, and stay off when they are
-not. A missing bucket disables listening; it does not disable the app.
+Then, from a fresh clone:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Check what your machine can do. This touches no network and no account:
+
+```bash
+.venv/bin/python scripts/smoke_test.py --offline
+```
+
+Run the app:
+
+```bash
+.venv/bin/streamlit run app.py
+```
+
+Open the sidebar, press **Load the example recipe** to see the layout with
+canned data, or drop in a video and press **Read it locally**.
+
+### Sample videos are not in this repository
+
+`samples/` and `out/` are deliberately empty here. The clips used during
+development are third-party YouTube footage that we have no right to
+redistribute, and run outputs contain frames from them. Point the app at any
+cooking video of your own; nothing in the code is keyed to a particular file.
+
+To reproduce the measured numbers below you need `samples/sambar_clip.mp4`,
+which is not distributable. `docs/sambar_reference.csv` (the hand-marked
+answer key) **is** in the repository, so the scorer and its matching rules
+can be reviewed without the footage.
+
+## What runs locally
+
+Everything in the first pass. A lot of Indian cooking videos have no
+narration: the instructions are drawn onto the picture and the soundtrack is
+music, so a speech service has nothing to work with and the recipe is sitting
+in the pixels.
+
+So the local pass is `ffprobe` to see what is in the file, one sequential
+decode at 2 fps, Tesseract over prepared frames, and all the matching and
+deciding in Python. No credentials, no upload, nothing billed.
+
+## Optional: Amazon Bedrock for what the camera saw
+
+Local OCR reads text. It cannot read a clip that has no text in it — someone
+silently pouring a liquid into a pot produces nothing at all.
+
+Amazon Bedrock (Nova Lite) looks at selected frames and reports what is
+visible. What it returns enters the same evidence layer as everything else,
+as **one witness**: it can add a step, or raise a question, but it cannot
+publish a quantity on its own, and it is never allowed to name an ingredient
+into the recipe. A model watching a clear liquid go into a pot of yellow
+grains will say "water", because that is what it usually is. That goes to the
+cook as a question and stays out of the step.
+
+To switch it on, copy `.env.example` to `.env` and set:
+
+```
+AWS_REGION=ap-south-1
+BEDROCK_VISION_MODEL_ID=apac.amazon.nova-lite-v1:0
+```
+
+Credentials come from an ordinary AWS profile — `aws configure --profile
+<name>`, then `export AWS_PROFILE=<name>` before launching. Nothing in this
+repository stores a key, and `.env` is git-ignored.
+
+In the app, **Read it, and use AWS too** is the opt-in. Local runs never
+reach the network. Frame sampling is capped in `andaaz/vision.py`
+(`MAX_IMAGE_CALLS = 10`, `MAX_IMAGES_PER_CALL = 8`) and the budget is spent
+before each call, so a loop cannot run away with your bill.
+
+Note that `apac.amazon.nova-lite-v1:0` is a geographic inference profile and
+may route within APAC rather than staying in India. Check that against your
+own policy before enabling it.
+
+## Current limitation: speech
+
+**The speech branch does not work on our account.** Amazon Transcribe returns
+`SubscriptionRequiredException`, including on a read-only job listing. A
+support case is open.
+
+The code in `andaaz/transcribe.py` is written and unit-tested against mocked
+responses, including that exact exception — but it has never completed a real
+call, so treat it as unverified. When it fails, it fails as itself: the
+speech branch reports `failed`, presence stays `unknown`, and every other
+branch finishes normally. A service that fell over tells you nothing about
+whether anyone was speaking, and the app does not pretend otherwise.
 
 ## What it will not do
 
@@ -43,6 +120,9 @@ The rules that cost the most to implement, and matter most:
   caption read `174 tsp`. It said `1/4th tsp`. A number is published only
   when several distinct frames read it the same way; otherwise it becomes a
   question with the crop attached.
+- **One witness is one witness.** An automatic caption of a sentence, a
+  second OCR pass over the same pixels and a translation all carry their
+  parent's lineage. They cannot corroborate it.
 - **No conversions across what nobody stated.** A katori is not 150 ml. Two
   *chammach* is two spoonfuls of unstated size. Five whistles is five
   whistles, never twenty minutes.
@@ -52,39 +132,51 @@ The rules that cost the most to implement, and matter most:
   job that timed out never becomes "there was no narration".
 - **Nothing in the preview becomes a step.** A title card reading *15 Mins*
   is a title, not a cooking time.
+- **Raw video text is never an instruction.** Step text is generated from
+  fields that have evidence behind them; the source text sits beside it as a
+  quotation. Text in a video is untrusted input.
 
-## Measured, on the sample clip
+## Measured, on the development clip
 
-`python scripts/score_clip.py samples/sambar_clip.mp4` — a 120 s clip with
-music, no subtitle track, and 27 hand-marked captions:
+```bash
+.venv/bin/python scripts/score_clip.py samples/sambar_clip.mp4 docs/sambar_reference.csv
+```
 
-| | result | target |
-|---|---|---|
-| Captions recovered | 22 / 27 | ≥ 20 |
-| Ingredients placed in the right step | 20 / 20 | ≥ 18 |
-| Stated quantities published correctly | 14 / 18 | ≥ 14 |
-| Published values that were **wrong** | 0 | 0 |
-| Output no source supports | 0 | 0 |
-| Checkpoint photos that open | 5 / 5 | — |
+A 120 s clip with music, no subtitle track, and 27 hand-marked captions,
+read locally with no AWS:
 
-Four quantities were left open rather than guessed, which is the intended
-behaviour and not a shortfall. The reference CSV is read by the scorer only;
-nothing under `andaaz/` can see it.
+| | as produced | after corrections | target |
+|---|---|---|---|
+| Captions recovered | 22 / 27 | — | ≥ 20 |
+| Ingredients in the right step | 20 / 20 | — | ≥ 18 |
+| Quantities, precision | 14 / 14 | 18 / 18 | — |
+| Quantities, recall | 14 / 18 | 18 / 18 | ≥ 14 |
+| Published values that were **wrong** | 0 | 0 | 0 |
+| Output no source supports | 0 | 0 | 0 |
+| Cooker settings, recall | 0 / 2 | 0 / 2 | — |
 
-The honest caveats: one clip, English captions, and the preprocessing was
-chosen after looking at this footage. It says nothing about Hindi OCR,
-code-switched speech, or a noisy kitchen. See `docs/ACCEPTANCE.md` for what
-still needs fresh footage.
+"After corrections" is the same run once the open questions are answered
+from the reference — what a cook gets after a minute in the review panel.
+Both whistle cards are missed by local OCR; that is the honest result and it
+is why the Bedrock branch exists.
+
+One clip, English captions, and the preprocessing was chosen after looking at
+this footage. It says nothing about Hindi OCR, code-switched speech, or a
+noisy kitchen. `docs/ACCURACY_REPORT.md` has the full before/after and the
+limitations; `docs/ACCEPTANCE.md` has what still needs fresh footage.
 
 ## Tests
 
 ```bash
-python -m pytest tests/ -q
+.venv/bin/python -m pytest -q
 ```
 
-76 tests, all offline — sockets are blocked at the fixture level, so a test
-cannot quietly call out or bill anything. They cover the amount grammar, the
-assembly rules, six reconciliation cases from reviewed videos, and a
+199 tests, all offline — sockets are blocked at the fixture level, so a test
+cannot quietly call out or bill anything. From a fresh clone with no sample
+media you will see **188 passed, 11 skipped**: the eleven need a video file
+and skip cleanly rather than failing. They cover the amount grammar, the
+assembly rules, the shared publish decision, six reconciliation cases from
+reviewed videos, eight combinations of available input streams, and a
 controlled pair of silent clips where the only difference is whether the
 caption is visible: the amount has to disappear with it.
 
@@ -97,15 +189,46 @@ andaaz/
   lexicon.py     ingredient, unit and vagueness vocabulary, several scripts
   quantities.py  the amount grammar, and the refusal to publish a bad read
   attach.py      which number belongs to which ingredient
+  decide.py      one publish decision, shared by every path
   media.py       ffprobe inspection, fixed-rate decoding, subtitle export
   captions.py    Tesseract over prepared frames, merged into caption cards
+  vision.py      Amazon Bedrock, budgeted, with returned ids validated
+  transcribe.py  Amazon Transcribe (written, unverified — see above)
   timeline.py    sections, stages, events, questions, recipe projection
-  reconcile.py   the decision layer, with no media involved
+  reconcile.py   the same decisions, with no media involved
+  validate.py    the last gate; it may take a published field back
   pipeline.py    branches that fail independently
 app.py           the screen
 scripts/         setup, scoring, clipping, preflight
-docs/            research, acceptance plan, reference data
+docs/            research, acceptance plan, accuracy report, reference data
 ```
 
-`docs/` holds the design packet this was built from, including the acceptance
-targets above and the reference annotations.
+## Credits
+
+**Libraries.** Streamlit, boto3, python-dotenv, Pillow, NumPy and pytest, all
+under their own licences — see `requirements.txt`. ffmpeg and Tesseract OCR
+are external binaries, installed separately, and are not redistributed here.
+
+**Media.** No third-party video is included in this repository. Development
+clips came from public YouTube cooking videos and are git-ignored; the four
+reviewed videos are credited by URL in `docs/RESEARCH.md`. The reviewed-case
+fixture in `tests/fixtures/video_reviews.json` holds observations only, with
+URLs and case ids kept out of the application and model prompts.
+
+**AWS.** Amazon Bedrock (Nova Lite) and Amazon Transcribe, via boto3.
+
+**AI coding tools.** Built with Claude Code (Claude Opus 5) throughout. An
+earlier Gemini report on four YouTube videos was used to design the offline
+review cases; those four videos were not independently replayed, and the
+fixture records that.
+
+**Licence.** Not yet chosen — no `LICENSE` file is present, so default
+copyright applies and no reuse rights are granted. If this is published, add
+one before or at the same time.
+
+**Provenance.** Implementation began on 17 December 2026, inside the
+hackathon window, and the git history reflects that. Commit timestamps alone
+do not establish eligibility: the research notes in `docs/RESEARCH.md` draw
+on reading done before the clock started, which the rules permit as
+preparation. If any code predates the window, say so rather than relying on
+the dates.
