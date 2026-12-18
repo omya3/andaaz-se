@@ -43,17 +43,27 @@ Run the app:
 Open the sidebar, press **Load the example recipe** to see the layout with
 canned data, or drop in a video and press **Read it locally**.
 
-### Sample videos are not in this repository
+### Trying it on a video
 
-`samples/` and `out/` are deliberately empty here. The clips used during
-development are third-party YouTube footage that we have no right to
-redistribute, and run outputs contain frames from them. Point the app at any
-cooking video of your own; nothing in the code is keyed to a particular file.
+Any cooking video works. Nothing in the code is keyed to a particular file,
+there is no dish list and no filename ever reaches the extraction logic.
 
-To reproduce the measured numbers below you need `samples/sambar_clip.mp4`,
-which is not distributable. `docs/sambar_reference.csv` (the hand-marked
-answer key) **is** in the repository, so the scorer and its matching rules
-can be reviewed without the footage.
+```bash
+.venv/bin/streamlit run app.py          # then drop a clip in, press "Read it locally"
+```
+
+It works best on the kind of clip this was built for: instructions written on
+screen, music instead of narration. A clip with neither text nor speech is
+the case the optional Bedrock branch exists for — see below.
+
+**Most development footage is not in this repository.** The clips we tuned
+against are third-party YouTube videos we have no right to redistribute, and
+`out/` holds frames cut from them, so both directories are git-ignored.
+
+`docs/sambar_reference.csv` — the hand-marked answer key, 30 rows — **is**
+here, so the scorer and its matching rules can be read and argued with
+without the footage. The numbers below need `samples/sambar_clip.mp4`, which
+is not ours to ship.
 
 ## What runs locally
 

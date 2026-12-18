@@ -118,7 +118,77 @@ and label blacked out.
 | 5 | Silent clip, local → insufficient | App | **Needs the replacement clip** |
 | 6 | Silent clip, AWS on → step + question | App | **Needs the verified Bedrock run** |
 | 7 | Sidebar tick + usage line | App | 3 s, must be legible |
-| 8 | pour_a / pour_b side by side | Edited | 8 s split screen |
+| 8 | Label visible vs hidden, side by side | Edited | 8 s split screen, **new clip only** |
+
+## The clip — blocking, and the only thing that is
+
+The development clips `pour_a.mp4` / `pour_b.mp4` are cut from a third-party
+YouTube video and carry a visible channel watermark plus a black rectangle
+where we covered the caption. They stay as the regression fixture — that
+watermark is the exact shape that caused the bug, and
+`tests/test_silent_pour.py` replays it. **They must not appear in the public
+demo.**
+
+What to film: **ten seconds, on a phone.** A pot of any yellow grain
+(dal, rice, moong). A plain glass jug or tumbler of water. Pour it in. No
+voices. Hold the camera still.
+
+**Film it once, with a handwritten card propped in frame reading
+`WATER - 1.5 cup`** — block capitals, thick marker, flat to the camera, in
+shot for the whole pour. That one take gives both halves of the demo:
+
+- **version A** — the take as filmed. Local OCR reads the card and publishes
+  `1.5 cup water`.
+- **version B** — the same take with the card blacked out in editing. Local
+  OCR has nothing, and Bedrock is what finds the pour.
+
+Identical footage, one difference, which is the entire argument: the number
+disappears when its source does, rather than being guessed. It is also the
+same controlled pair as `pour_a` / `pour_b`, but ours to publish.
+
+```bash
+# version B, from version A, once you know where the card sits
+ffmpeg -i pour_label.mp4 -vf "drawbox=x=W*0.3:y=H*0.75:w=W*0.4:h=H*0.12:color=black@1:t=fill" \
+       -an -c:v libx264 -crf 20 pour_nolabel.mp4
+```
+
+Ten seconds matters. The vision branch plans one request per twelve-second
+window, so a clip longer than that plans two, and the approval is written
+for one. `scripts/prepare_demo_clip.py` trims if needed, but filming it
+short is cleaner.
+
+Once it exists:
+
+```bash
+.venv/bin/python scripts/prepare_demo_clip.py <path-to-clip> --start 0 --seconds 10
+```
+
+That strips audio if the phone recorded any (keeping the original), runs the
+local baseline through the real pipeline with the cloud off, and writes out
+the exact frames a Bedrock request would carry — so the approval is given
+against the images themselves. It makes no network call.
+
+**It should also be committed to the repository.** It is ours, it is small,
+and it turns "bring your own video" into "clone this and run the exact
+demo".
+
+## Screen states to record
+
+Capture each of these as a still or a short take, so editing does not depend
+on the app behaving on the day.
+
+| State | How to reach it | Must be legible |
+|---|---|---|
+| A — ingredient list | caption clip, local mode | the `On screen` pill and the timestamp |
+| B — turmeric question | scroll the review panel | the crop, with the "th" merging into the 4 |
+| C — after correction | type `quarter teaspoon`, Save | `1/4 tsp turmeric · You confirmed` |
+| D — silent clip, local | new clip, **Read it locally** | the `insufficient` banner and its reason |
+| E — silent clip, AWS | same clip, **Read it, and use AWS too** | the step, and the **Seen only** badge |
+| F — the question | same screen as E | that the offered name is a candidate, not the step |
+| G — usage line | below the method | the frame and call counts |
+| H — exported JSON | **Download what we found** | identity unknown, amount null |
+
+D and E are the submission. If anything has to be cut, cut A, C or H.
 
 ## Recording notes
 
@@ -129,18 +199,5 @@ and label blacked out.
 - Keep the AWS section in one unbroken take if you can — a cut there reads as
   something being hidden.
 - Pre-process both clips before recording. Do not film a progress spinner.
-
-## Clip provenance — resolve before recording
-
-The development clips `pour_a.mp4` / `pour_b.mp4` are cut from a third-party
-YouTube video and carry a visible channel watermark. They are fine as a local
-test fixture and they are git-ignored, but **putting them in a public YouTube
-demo is a rights question nobody on this team has answered.**
-
-Replace them. Ten seconds, filmed on a phone: a pot of any yellow grain, a
-plain glass jug of water, pour it in. No labels, no narration, no text. That
-gives a clean clip the team owns, and it is a better demo anyway because
-there is no black rectangle where we covered a caption.
-
-Keep the watermarked clip for `tests/test_silent_pour.py`; it is the exact
-shape that caused the regression and is worth keeping as a fixture.
+- If you are showing a saved run rather than a live call, **say so on
+  screen**. `docs/SUBMISSION.md` has the wording.

@@ -87,6 +87,54 @@ truthful fallback is in the checklist.
 
 ---
 
+## Publication plan — needs approval before anything is pushed
+
+| | |
+|---|---|
+| **Repo name** | `andaaz-se` |
+| **Visibility** | public |
+| **Branch to publish** | `master` today. Renaming to `main` is a ref rename, not a history rewrite — say if you want it |
+| **Files** | 55 tracked, 976 KB total |
+| **Media included** | **none.** No `.mp4`, `.mov`, `.jpg`, `.png` or `.wav` is tracked at all |
+| **History** | 17 commits, 17–18 Dec 2026. Not to be rewritten |
+
+Audited over the **whole history**, not just the working tree: no AWS keys,
+no `aws_secret_access_key`, no 12-digit account id, no bucket name, no ARN,
+no presigned URL, no `X-Amz-Signature`, no absolute local path. `.env` is
+untracked and git-ignored. `samples/` and `out/` are ignored, so no
+third-party footage is redistributed.
+
+**Two things to decide before pushing.**
+
+1. **`PROJECT_DUMP.md` — recommend removing it.** 312 KB, a third of the
+   whole repository, and it is a context dump for AI tooling rather than
+   anything a judge wants. It is also stale: it predates `decide.py`,
+   `role_of` and the silent-pour tests, and `docs/CLAUDE_HANDOFF.md` already
+   warns that it "describes the earlier speech-only version". A stale dump
+   in a public repo is worse than no dump. `git rm` keeps it in history.
+
+2. **The saved Bedrock fixture names a channel.**
+   `tests/fixtures/silent_pour_observations.json` contains the string
+   `hebbars kitchen` — a watermark Nova Lite read off a frame. It is two
+   words of incidental data in a test that exists to prove we *exclude*
+   such text, and the test alongside it checks three other brand names to
+   show it is not a special case. Low risk, and it is the team's call
+   whether a real third-party brand name belongs in a public repository.
+
+**Once the team-owned pour clip exists it should be committed.** Ten seconds
+at ~1–2 MB is small enough to ship, it is ours, and it turns "bring your own
+video" into "clone this and run the exact demo". That is worth more to a
+judge than anything else we could add this weekend.
+
+### After approval, verify
+
+- [ ] `https://github.com/<owner>/andaaz-se` opens in a signed-out browser
+- [ ] README renders (tables, code fences)
+- [ ] `git clone` into a clean directory, then README steps verbatim
+- [ ] No `.env` visible in the GitHub file list
+
+---
+
 ## Submission checklist
 
 ### Repository
