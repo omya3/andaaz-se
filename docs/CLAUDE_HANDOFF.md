@@ -1,6 +1,6 @@
 # Andaaz Se | Build brief for Claude Code
 
-Use this brief in the existing `andaaz-se` repository. Baseline commit `709fb3f`. This is a proposed design for Winter Hacks, 17 December 2026. The code in `PROJECT_DUMP.md` describes the earlier speech-only version. Work against the current source files. See [research](RESEARCH.md), [acceptance cases](ACCEPTANCE.md) and the [local clip reference](sambar_reference.csv).
+Use this brief in the existing `andaaz-se` repository. Baseline commit `709fb3f`. This is a proposed design for Winter Hacks, 17 December 2026. Work against the current source files; the README has setup and the layout, and section 2 below has the architecture. See [research](RESEARCH.md), [acceptance cases](ACCEPTANCE.md) and the [local clip reference](sambar_reference.csv).
 
 ## Start here
 

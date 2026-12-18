@@ -107,22 +107,20 @@ no presigned URL, no `X-Amz-Signature`, no absolute local path. `.env` is
 untracked and git-ignored. `samples/` and `out/` are ignored, so no
 third-party footage is redistributed.
 
-**Two things to decide before pushing.**
+`PROJECT_DUMP.md` has been removed from the tree — 312 KB of stale AI
+context scaffolding that predated `decide.py` and the silent-pour tests.
+The README covers setup and layout and `docs/CLAUDE_HANDOFF.md` section 2
+covers the architecture, so nothing was lost. It stays in history.
 
-1. **`PROJECT_DUMP.md` — recommend removing it.** 312 KB, a third of the
-   whole repository, and it is a context dump for AI tooling rather than
-   anything a judge wants. It is also stale: it predates `decide.py`,
-   `role_of` and the silent-pour tests, and `docs/CLAUDE_HANDOFF.md` already
-   warns that it "describes the earlier speech-only version". A stale dump
-   in a public repo is worse than no dump. `git rm` keeps it in history.
+**One thing left to note, decided: keep it.**
 
-2. **The saved Bedrock fixture names a channel.**
+1. **The saved Bedrock fixture names a channel.**
    `tests/fixtures/silent_pour_observations.json` contains the string
    `hebbars kitchen` — a watermark Nova Lite read off a frame. It is two
    words of incidental data in a test that exists to prove we *exclude*
    such text, and the test alongside it checks three other brand names to
-   show it is not a special case. Low risk, and it is the team's call
-   whether a real third-party brand name belongs in a public repository.
+   show it is not a special case. Kept, on the team's instruction: it is a
+   real recorded response, and editing it would make it not one.
 
 **Once the team-owned pour clip exists it should be committed.** Ten seconds
 at ~1–2 MB is small enough to ship, it is ours, and it turns "bring your own
@@ -146,7 +144,6 @@ judge than anything else we could add this weekend.
 - [ ] Repo opens in a signed-out browser
 - [ ] README setup steps followed on a second machine
 - [ ] No `.env`, no credentials, no sample media *(audited clean)*
-- [ ] `PROJECT_DUMP.md` kept or dropped — 309 KB of internal scaffolding
 
 ### Demo video
 - [ ] Replacement silent clip filmed (team-owned, no watermark)

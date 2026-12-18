@@ -93,15 +93,19 @@ Point at the sidebar tick and the usage line naming the frames and calls.
 
 ## 4 · Close (2:00 – 2:30)
 
-**On screen.** Side by side: the same two seconds of footage, label visible
-and label blacked out.
+**On screen.** Side by side, the two versions. A caption on screen for the
+whole shot: **"Same take. Only the card is covered."**
 
-> Same clip. Left, the label is visible and you get one and a half cups of
-> water. Right, we blacked the label out — and the number is gone. Not
-> guessed. Gone.
+> These are the same take. We filmed it once, and in the version on the
+> right we covered the card — nothing else.
 >
-> A hundred and ninety-nine tests, all offline. Every number traceable to the
-> frame it came from. Anything it couldn't read is a question, not a guess.
+> On the left, the card is readable and you get one and a half cups of
+> water, sourced to the frame it was read from. On the right, the number is
+> gone. Not guessed. Gone.
+>
+> A hundred and ninety-nine tests, all offline. Every number traceable to
+> the frame it came from. Anything it couldn't read is a question, not a
+> guess.
 >
 > Andaaz Se. The recipe she actually gave you.
 
@@ -129,44 +133,74 @@ watermark is the exact shape that caused the bug, and
 `tests/test_silent_pour.py` replays it. **They must not appear in the public
 demo.**
 
-What to film: **ten seconds, on a phone.** A pot of any yellow grain
-(dal, rice, moong). A plain glass jug or tumbler of water. Pour it in. No
-voices. Hold the camera still.
+### What to film
 
-**Film it once, with a handwritten card propped in frame reading
-`WATER - 1.5 cup`** — block capitals, thick marker, flat to the camera, in
-shot for the whole pour. That one take gives both halves of the demo:
+**One take, 8–10 seconds, on a phone held still.**
 
-- **version A** — the take as filmed. Local OCR reads the card and publishes
-  `1.5 cup water`.
-- **version B** — the same take with the card blacked out in editing. Local
-  OCR has nothing, and Bedrock is what finds the pour.
+- A pot of any yellow grain — dal, rice, moong.
+- A plain glass jug or tumbler of water.
+- A handwritten card propped in frame reading **`WATER - 1.5 cup`**: block
+  capitals, thick marker, flat to the camera, in shot for the whole pour.
+- Pour the water in. No voices.
+
+The **jug, the pour and the pot must stay visible throughout** — those are
+what Bedrock has to see in the covered version, and they are the whole
+point of that half of the demo. Put the card somewhere it can be covered
+by a rectangle without hiding any of them: beside the pot, not in front of
+it.
+
+Eight to ten seconds, because the vision branch plans one request per
+twelve-second window. Longer plans two, and the approval is written for
+one.
+
+### The two versions
+
+Both come from that single take. Say so on screen and in the voiceover.
+
+- **A — labelled.** The take as filmed. Local OCR reads the card and
+  publishes `1.5 cup water`.
+- **B — covered.** The same frames with **only the card covered**. Local
+  OCR has nothing to read, and Bedrock is what finds the pour.
 
 Identical footage, one difference, which is the entire argument: the number
-disappears when its source does, rather than being guessed. It is also the
-same controlled pair as `pour_a` / `pour_b`, but ours to publish.
+disappears when its source does, rather than being guessed. Same controlled
+pair as `pour_a` / `pour_b`, but ours to publish.
+
+Strip audio from **both** exports; keep the original recording untouched as
+the master.
 
 ```bash
-# version B, from version A, once you know where the card sits
-ffmpeg -i pour_label.mp4 -vf "drawbox=x=W*0.3:y=H*0.75:w=W*0.4:h=H*0.12:color=black@1:t=fill" \
-       -an -c:v libx264 -crf 20 pour_nolabel.mp4
+# A - labelled, audio stripped, original left alone
+ffmpeg -i <original> -an -c:v libx264 -crf 20 samples/pour_label.mp4
+
+# B - the same take with only the card covered.
+# Adjust x/y/w/h to the card; check it covers nothing else.
+ffmpeg -i samples/pour_label.mp4 \
+       -vf "drawbox=x=W*0.30:y=H*0.74:w=W*0.40:h=H*0.14:color=black@1:t=fill" \
+       -an -c:v libx264 -crf 20 samples/pour_covered.mp4
 ```
 
-Ten seconds matters. The vision branch plans one request per twelve-second
-window, so a clip longer than that plans two, and the approval is written
-for one. `scripts/prepare_demo_clip.py` trims if needed, but filming it
-short is cleaner.
-
-Once it exists:
+Then check the rectangle covers the card and nothing else:
 
 ```bash
-.venv/bin/python scripts/prepare_demo_clip.py <path-to-clip> --start 0 --seconds 10
+ffmpeg -i samples/pour_covered.mp4 -frames:v 1 -ss 4 /tmp/check.jpg
 ```
 
-That strips audio if the phone recorded any (keeping the original), runs the
-local baseline through the real pipeline with the cloud off, and writes out
-the exact frames a Bedrock request would carry — so the approval is given
-against the images themselves. It makes no network call.
+### Then, before anyone calls AWS
+
+```bash
+.venv/bin/python scripts/prepare_demo_clip.py \
+    samples/pour_label.mp4 samples/pour_covered.mp4
+```
+
+It runs **both** versions through the real pipeline with the cloud off,
+prints the two local results side by side — the labelled one should publish
+`1.5 cup water`, the covered one should publish nothing — and writes out the
+exact frames a Bedrock request would carry for the covered version, so the
+approval is given against the images themselves.
+
+It makes no network call. Audio is stripped and the original is left alone
+if either file still has a track.
 
 **It should also be committed to the repository.** It is ours, it is small,
 and it turns "bring your own video" into "clone this and run the exact
